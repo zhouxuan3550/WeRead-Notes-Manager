@@ -126,10 +126,11 @@ private struct WindowChromeApplier: NSViewRepresentable {
     private func applyChrome(to window: NSWindow?) {
         guard let window else { return }
         window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
-        window.styleMask.insert(.fullSizeContentView)
-        window.toolbar?.isVisible = false
+        window.titlebarAppearsTransparent = false
+        window.isMovableByWindowBackground = false
+        window.styleMask.remove(.fullSizeContentView)
+        window.toolbar?.isVisible = true
+        window.toolbarStyle = .unifiedCompact
         window.standardWindowButton(.closeButton)?.isHidden = false
         window.standardWindowButton(.miniaturizeButton)?.isHidden = false
         window.standardWindowButton(.zoomButton)?.isHidden = false

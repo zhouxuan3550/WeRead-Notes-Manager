@@ -99,7 +99,8 @@ struct LiquidGlassSidebar: View {
     }
 
     private var sidebarBackground: some View {
-        palette.surface
+        VisualEffectBlur(material: .sidebar, blendingMode: .behindWindow)
+            .overlay(palette.surface.opacity(0.10))
             .ignoresSafeArea()
     }
 
@@ -152,10 +153,16 @@ struct LiquidGlassSidebar: View {
 
 private struct SidebarBrandLogo: View {
     private var image: NSImage? {
-        guard let url = Bundle.module.url(forResource: "SidebarLogo", withExtension: "png") else {
-            return nil
+        let resourceBundleURL = Bundle.main.resourceURL?
+            .appendingPathComponent("WeReadNotesManager_WeReadNotesManager.bundle")
+        let resourceBundle = resourceBundleURL.flatMap(Bundle.init(url:))
+        let url = Bundle.main.url(forResource: "SidebarLogo", withExtension: "png")
+            ?? resourceBundle?.url(forResource: "SidebarLogo", withExtension: "png")
+
+        if let url {
+            return NSImage(contentsOf: url)
         }
-        return NSImage(contentsOf: url)
+        return nil
     }
 
     var body: some View {

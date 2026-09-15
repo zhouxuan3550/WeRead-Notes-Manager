@@ -28,35 +28,30 @@ struct CommandBar: View {
     let onSearch: () -> Void
 
     var body: some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 10) {
+                    commandContents
+                }
+            } else {
+                commandContents
+                    .padding(DesignSystem.Spacing.sm)
+                    .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
+            }
+        }
+    }
+
+    private var commandContents: some View {
         HStack(spacing: DesignSystem.Spacing.sm) {
-            CommandIconButton(
-                icon: "square.and.arrow.down",
-                title: "导入",
-                action: onImport
-            )
-            .keyboardShortcut("i", modifiers: .command)
-
-            CommandIconButton(
-                icon: "square.and.arrow.up",
-                title: "导出",
-                action: onExport
-            )
-            .keyboardShortcut("e", modifiers: .command)
-
-            CommandIconButton(
-                icon: "arrow.triangle.2.circlepath",
-                title: "同步微信读书",
-                isActive: false,
-                isBusy: isSyncing,
-                action: onSync
-            )
-            .keyboardShortcut("s", modifiers: [.command, .shift])
-            .disabled(isSyncing)
-
+            CommandIconButton(icon: "square.and.arrow.down", title: "导入", action: onImport)
+                .keyboardShortcut("i", modifiers: .command)
+            CommandIconButton(icon: "square.and.arrow.up", title: "导出", action: onExport)
+                .keyboardShortcut("e", modifiers: .command)
+            CommandIconButton(icon: "arrow.triangle.2.circlepath", title: "同步微信读书", isBusy: isSyncing, action: onSync)
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(isSyncing)
             SearchField(text: $searchText, onCommit: onSearch)
         }
-        .padding(DesignSystem.Spacing.sm)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
     }
 }
 
@@ -67,38 +62,50 @@ private struct CommandIconButton: View {
     var isBusy = false
     let action: () -> Void
     @Environment(\.themePalette) private var palette
-    @State private var isHovering = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(isActive ? palette.accent : palette.textSecondary)
-                .rotationEffect(.degrees(isBusy ? 360 : 0))
-                .frame(width: 36, height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.xs, style: .continuous)
-                        .fill(isActive 
-                            ? palette.accentSoft.opacity(0.92)
-                            : palette.surfaceElevated.opacity(isHovering ? 1.0 : 0.92)
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.xs, style: .continuous)
-                        .stroke(isActive 
-                            ? palette.accent.opacity(0.46)
-                            : palette.borderSubtle,
-                            lineWidth: 0.8
-                        )
-                )
+        Group {
+            if #available(macOS 26.0, *) {
+                Button(action: action) {
+                    label
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            } else {
+                Button(action: action) {
+                    label
+                }
+                .buttonStyle(.plain)
+                .modifier(CommandButtonFallback(isActive: isActive))
+            }
         }
-        .buttonStyle(.plain)
         .help(title)
-        .animation(DesignSystem.Animation.fast, value: isHovering)
         .animation(isBusy ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: isBusy)
-        .onHover { hovering in
-            isHovering = hovering
+    }
+
+    private var label: some View {
+        Image(systemName: icon)
+            .font(.system(size: 19, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(isActive ? palette.accent : palette.textPrimary)
+            .rotationEffect(.degrees(isBusy ? 360 : 0))
+            .frame(width: 42, height: 42)
+    }
+}
+
+private struct CommandButtonFallback: ViewModifier {
+    @Environment(\.themePalette) private var palette
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                content
+            } else {
+                content
+                    .background(Circle().fill(isActive ? palette.accentSoft.opacity(0.92) : palette.surfaceElevated.opacity(0.92)))
+                    .overlay(Circle().stroke(isActive ? palette.accent.opacity(0.46) : palette.borderSubtle, lineWidth: 0.8))
+            }
         }
     }
 }
@@ -108,56 +115,122 @@ private struct SearchField: View {
     let onCommit: () -> Void
     @Environment(\.themePalette) private var palette
     @FocusState private var isFocused: Bool
+    @State private var isExpanded = false
 
     var body: some View {
-        HStack(spacing: DesignSystem.Spacing.sm) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(isFocused ? palette.accent : palette.textSecondary)
-
-            ZStack(alignment: .leading) {
-                if text.isEmpty {
-                    Text("搜索书名、作者、内容")
-                        .font(.body)
-                        .foregroundStyle(palette.textTertiary.opacity(0.86))
-                        .allowsHitTesting(false)
-                }
-
-                TextField("", text: $text)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .foregroundStyle(palette.textPrimary)
-                    .focused($isFocused)
-                    .onSubmit(onCommit)
-            }
-
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(palette.textTertiary)
-                }
-                .buttonStyle(.plain)
+        Group {
+            if isExpanded || !text.isEmpty {
+                expandedSearch
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+            } else {
+                collapsedTrigger
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
-        .padding(.horizontal, DesignSystem.Spacing.md)
-        .frame(height: 38)
-        .background(
-            RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                .fill(isFocused 
-                    ? palette.surfaceElevated.opacity(0.96)
-                    : palette.surfaceElevated.opacity(0.76)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                .stroke(isFocused 
-                    ? palette.accent.opacity(0.46)
-                    : palette.borderSubtle,
-                    lineWidth: 0.8
-                )
-        )
-        .animation(DesignSystem.Animation.fast, value: isFocused)
+        .animation(DesignSystem.Animation.fast, value: isExpanded)
+        .onAppear {
+            isExpanded = !text.isEmpty
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused && text.isEmpty {
+                isExpanded = false
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded {
+                isFocused = true
+            }
+        }
+        .onExitCommand {
+            if text.isEmpty {
+                isExpanded = false
+            } else {
+                text = ""
+            }
+        }
+    }
+
+    private var expandedSearch: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
+
+            TextField("搜索书名、作者、书摘", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.textPrimary)
+                .tint(palette.textSecondary)
+                .focused($isFocused)
+                .onSubmit(onCommit)
+
+            Button {
+                if text.isEmpty {
+                    isExpanded = false
+                } else {
+                    text = ""
+                }
+            } label: {
+                Image(systemName: text.isEmpty ? "xmark" : "xmark.circle.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .help(text.isEmpty ? "收起搜索" : "清除搜索")
+        }
+        .padding(.horizontal, 12)
+        .frame(width: 284, height: 36)
+        .modifier(SearchGlassEffect(isFocused: isFocused))
+    }
+
+    private var collapsedTrigger: some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                Button { isExpanded = true } label: { searchIcon }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+            } else {
+                Button { isExpanded = true } label: { searchIcon }
+                    .buttonStyle(.plain)
+                    .modifier(SearchButtonFallback())
+            }
+        }
+        .help("搜索书名、作者、书摘")
+        .accessibilityLabel("搜索书名、作者、书摘")
+    }
+
+    private var searchIcon: some View {
+        Image(systemName: "magnifyingglass")
+            .font(.system(size: 17, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(palette.textPrimary)
+            .frame(width: 42, height: 42)
+    }
+}
+
+private struct SearchButtonFallback: ViewModifier {
+    @Environment(\.themePalette) private var palette
+
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(palette.surfaceElevated.opacity(0.92)))
+            .overlay(Circle().stroke(palette.borderSubtle, lineWidth: 0.8))
+    }
+}
+
+private struct SearchGlassEffect: ViewModifier {
+    @Environment(\.themePalette) private var palette
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                content.glassEffect(.regular.interactive(), in: .capsule)
+            } else {
+                content
+                    .background(Capsule().fill(isFocused ? palette.surfaceElevated.opacity(0.96) : palette.surfaceElevated.opacity(0.76)))
+                    .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.8))
+            }
+        }
     }
 }

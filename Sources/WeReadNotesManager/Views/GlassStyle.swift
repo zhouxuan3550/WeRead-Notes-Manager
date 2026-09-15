@@ -32,6 +32,6 @@ struct WorkbenchPanel<Content: View>: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.background)
+            .background(palette.background.opacity(0.72))
     }
 }

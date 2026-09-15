@@ -204,17 +204,29 @@ struct PremiumGlassPanel: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(isHighlighted ? palette.selectionBackground.opacity(0.46) : palette.surfaceElevated.opacity(0.94))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(isHighlighted ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
-            )
-            .animation(DesignSystem.Animation.fast, value: isHighlighted)
-            .animation(DesignSystem.Animation.fast, value: isPressed)
+        Group {
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(
+                        .regular
+                            .tint(isHighlighted ? palette.accent.opacity(0.20) : nil)
+                            .interactive(isHighlighted || isPressed),
+                        in: .rect(cornerRadius: cornerRadius)
+                    )
+            } else {
+                content
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(isHighlighted ? palette.selectionBackground.opacity(0.46) : palette.surfaceElevated.opacity(0.94))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(isHighlighted ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
+                    )
+            }
+        }
+        .animation(DesignSystem.Animation.fast, value: isHighlighted)
+        .animation(DesignSystem.Animation.fast, value: isPressed)
     }
 }
 
@@ -299,20 +311,43 @@ struct PremiumButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let label = configuration.label
             .font(.bodyStrong)
             .foregroundStyle(foregroundColor(isEnabled: isEnabled))
             .padding(.horizontal, size == .sm ? 12 : size == .lg ? 20 : 16)
             .frame(height: height)
-            .background(
-                RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                    .fill(backgroundColor(isPressed: configuration.isPressed, isEnabled: isEnabled))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                    .stroke(borderColor(isPressed: configuration.isPressed, isEnabled: isEnabled), lineWidth: 1)
-            )
-            .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
+
+        Group {
+            if #available(macOS 26.0, *) {
+                label.glassEffect(
+                    glass,
+                    in: .rect(cornerRadius: DesignSystem.CornerRadius.sm)
+                )
+            } else {
+                label
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
+                            .fill(backgroundColor(isPressed: configuration.isPressed, isEnabled: isEnabled))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
+                            .stroke(borderColor(isPressed: configuration.isPressed, isEnabled: isEnabled), lineWidth: 1)
+                    )
+            }
+        }
+        .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
+    }
+
+    @available(macOS 26.0, *)
+    private var glass: Glass {
+        let tint: Color?
+        switch style {
+        case .accent: tint = palette.accent
+        case .destructive: tint = palette.error
+        case .primary: tint = nil
+        case .secondary, .ghost: tint = palette.surface.opacity(0.28)
+        }
+        return .regular.tint(tint).interactive(isEnabled)
     }
 }
 
@@ -361,22 +396,41 @@ struct FlatActionButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let label = configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, 12)
             .frame(height: height)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(fillColor(isPressed: configuration.isPressed))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(borderColor, lineWidth: 0.8)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
-            .animation(DesignSystem.Animation.fast, value: isEnabled)
+
+        Group {
+            if #available(macOS 26.0, *) {
+                label.glassEffect(glass, in: .rect(cornerRadius: 6))
+            } else {
+                label
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(fillColor(isPressed: configuration.isPressed))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(borderColor, lineWidth: 0.8)
+                    )
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
+        .animation(DesignSystem.Animation.fast, value: isEnabled)
+    }
+
+    @available(macOS 26.0, *)
+    private var glass: Glass {
+        let tint: Color?
+        switch style {
+        case .accent: tint = palette.accent
+        case .destructive: tint = palette.error
+        case .secondary: tint = nil
+        }
+        return .regular.tint(tint).interactive(isEnabled)
     }
 }
 

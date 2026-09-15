@@ -5,7 +5,7 @@
 如果你也有这种感觉：微信读书里收藏了很多句子，当时很受触动，过几天就沉进列表里，再也没被重新看见。**树懒书摘** 想解决的就是这件事：让你的书摘不只是“存起来”，而是能被重新遇见、重新组织、重新使用。
 
 <p>
-  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.1.1-beta"><strong>下载 1.1.1 Beta</strong></a>
+  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.2"><strong>下载 1.2</strong></a>
   ·
   <a href="#主要功能">主要功能</a>
   ·
@@ -86,7 +86,7 @@
 - Apple Silicon Mac：`树懒书摘-<版本号>-arm64.dmg`
 - Intel Mac：`树懒书摘-<版本号>-x86_64.dmg`
 
-下载地址：[v1.1.1-beta Release](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.1.1-beta)
+下载地址：[v1.2 Release](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.2)
 
 ## 本地开发
 
@@ -100,15 +100,15 @@ swift run WeReadNotesManager
 项目提供了可复用的 DMG 打包脚本：
 
 ```bash
-scripts/package_dmg.sh 1.1.1 arm64
-scripts/package_dmg.sh 1.1.1 x86_64
+scripts/package_dmg.sh 1.2 arm64
+scripts/package_dmg.sh 1.2 x86_64
 ```
 
 生成的安装包会输出到 `dist/` 目录。
 
 ## 状态
 
-当前版本是 `1.1.1 Beta`。核心流程已经可以给第一批用户试用，但仍建议先备份重要笔记数据，再进行大规模导入。
+当前版本是 `1.2`。核心流程已覆盖同步、书籍整理、复习、搜索、导出和 AI 辅助；仍建议在大规模导入前保留本地备份。
 
 欢迎提交 issue，尤其是同步失败、导入异常、界面错位和崩溃日志。
 
