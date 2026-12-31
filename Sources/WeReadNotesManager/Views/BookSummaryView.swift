@@ -14,21 +14,7 @@ struct BookSummaryView: View {
     @State private var statusMessage: String?
     @State private var existingSummary: BookSummary?
 
-    @AppStorage("aiProvider") private var aiProviderRaw = AIProvider.openAI.rawValue
-    @AppStorage("openAIModel") private var openAIModel = AIProvider.openAI.defaultModel
-    @AppStorage("deepSeekModel") private var deepSeekModel = AIProvider.deepSeek.defaultModel
-    @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
-
-    private var provider: AIProvider { AIProvider(rawValue: aiProviderRaw) ?? .openAI }
-    private var model: String {
-        switch provider {
-        case .openAI: return openAIModel
-        case .deepSeek: return deepSeekModel
-        case .glm: return glmModel
-        case .minimax, .aliyun, .doubao: return provider.savedModel
-        }
-    }
-    private var apiKey: String { KeychainService.loadAPIKey(for: provider) ?? "" }
+    @AppStorage(AIProvider.selectionKey) private var aiProviderRaw = AIProvider.openAI.rawValue
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,7 +55,7 @@ struct BookSummaryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("AI 总结 · 《\(book.title)》")
                     .font(.system(size: 16, weight: .semibold))
-                Text("基于你的 \(book.notes.filter { !$0.isDeleted }.count) 条笔记")
+                Text("基于你的 \(book.notes.filter { !$0.isInTrash }.count) 条笔记")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -82,6 +68,7 @@ struct BookSummaryView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(width: 120)
+            .disabled(isGenerating)
 
             Button {
                 Task { await generate() }
@@ -89,7 +76,7 @@ struct BookSummaryView: View {
                 Label(isGenerating ? "生成中..." : "生成总结", systemImage: "sparkles")
             }
             .flatActionButton(.accent, height: 32)
-            .disabled(isGenerating || apiKey.isEmpty || book.notes.isEmpty)
+            .disabled(isGenerating || !book.notes.contains { !$0.isInTrash })
 
             Button {
                 saveAndDismiss()
@@ -215,21 +202,17 @@ struct BookSummaryView: View {
     }
 
     private func generate() async {
-        guard !apiKey.isEmpty else {
-            statusMessage = "请先在「设置」中配置 \(provider.label) 的 API Key。"
+        let context = buildContext()
+        guard !context.isEmpty else {
+            statusMessage = "没有可发送的笔记。"
             return
         }
         isGenerating = true
         statusMessage = "正在生成..."
-        summary = nil
-
-        let context = buildContext()
-        let service = AIChatService(provider: provider, apiKey: apiKey, model: model)
-        let cache = AIResultCache(context: modelContext)
-        let quota = AIQuotaTracker()
-        let runner = AITaskRunner(service: service, cache: cache, quota: quota)
 
         do {
+            let runner = try AITaskRunner(context: modelContext)
+            summary = nil
             let input = BookSummaryInput(title: book.title, author: book.author, context: context)
             summary = try await runner.run(BookSummaryTask(), input: input)
             statusMessage = "已完成。"
@@ -241,7 +224,7 @@ struct BookSummaryView: View {
     }
 
     private func buildContext() -> String {
-        let liveNotes = book.notes.filter { !$0.isDeleted }
+        let liveNotes = book.notes.filter { !$0.isInTrash }
         let byChapter = Dictionary(grouping: liveNotes) { $0.chapter ?? "未分章" }
         var sections: [String] = []
         for (chapter, notes) in byChapter.sorted(by: { $0.key < $1.key }) {

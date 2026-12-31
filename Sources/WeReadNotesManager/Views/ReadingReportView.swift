@@ -4,14 +4,15 @@ struct ReadingReportView: View {
     @Environment(AppViewModel.self) private var appVM
 
     var body: some View {
+        let books = reportBooks
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                if appVM.books.isEmpty {
+                if books.isEmpty {
                     ContentUnavailableView("还没有可生成报告的书", systemImage: "doc.text.magnifyingglass")
                         .frame(maxWidth: .infinity, minHeight: 280)
                 } else {
-                    ForEach(reportBooks) { book in
+                    ForEach(books) { book in
                         BookReportCard(report: ReadingInsightService.bookReport(for: book))
                     }
                 }
@@ -32,8 +33,10 @@ struct ReadingReportView: View {
 
     private var reportBooks: [Book] {
         appVM.books
-            .filter { !$0.notes.isEmpty }
-            .sorted { $0.notes.count > $1.notes.count }
+            .map { (book: $0, count: $0.activeNotes.count) }
+            .filter { $0.count > 0 }
+            .sorted { $0.count > $1.count }
+            .map(\.book)
     }
 }
 

@@ -5,7 +5,7 @@ import SwiftData
 struct TrashView: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.modelContext) private var modelContext
-    @Query(filter: #Predicate<ReadingNote> { $0.isDeleted },
+    @Query(filter: #Predicate<ReadingNote> { $0.isDeleted || $0.deletedAt != nil },
            sort: \ReadingNote.deletedAt, order: .reverse)
     private var trashedNotes: [ReadingNote]
     @State private var showEmptyAllConfirm = false

@@ -46,7 +46,9 @@ enum ReadingInsightService {
         var notesByKeyword: [String: [ReadingNote]] = [:]
         var keywordScores: [String: Int] = [:]
         
-        for note in notes {
+        var countsByBook: [UUID: Int] = [:]
+        for note in notes where !note.isInTrash {
+            if let book = note.book { countsByBook[book.id, default: 0] += 1 }
             // 主要从 highlight 和 userNote 中提取关键词
             let textToProcess = "\(note.highlight) \(note.userNote ?? "")"
             for keyword in keywords(in: textToProcess) {
@@ -61,7 +63,7 @@ enum ReadingInsightService {
             .map { keyword, notes in
                 let uniqueBooks = Dictionary(grouping: notes.compactMap { $0.book }, by: { $0.id })
                     .compactMap { $0.value.first }
-                    .sorted { $0.notes.count > $1.notes.count }
+                    .sorted { countsByBook[$0.id, default: 0] > countsByBook[$1.id, default: 0] }
                 
                 // 综合评分：笔记数量 + 关键词分数
                 let score = notes.count * 2 + (keywordScores[keyword] ?? 0)
@@ -130,8 +132,8 @@ enum ReadingInsightService {
     }
 
     static func bookReport(for book: Book) -> BookReadingReport {
-        let notes = book.notes
-        let clusters = themeClusters(from: [book]).prefix(8)
+        let notes = book.activeNotes
+        let clusters = themeClusters(fromNotes: notes).prefix(8)
         let chapterGroups = Dictionary(grouping: notes) { $0.chapter?.isEmpty == false ? $0.chapter! : "未分章" }
         let topChapters = chapterGroups
             .map { (title: $0.key, count: $0.value.count) }

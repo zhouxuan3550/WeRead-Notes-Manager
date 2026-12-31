@@ -200,7 +200,7 @@ struct TopicClustersView: View {
     }
 
     private func resolveNotes(ids: [UUID]) -> [ReadingNote] {
-        let descriptor = FetchDescriptor<ReadingNote>()
+        let descriptor = FetchDescriptor<ReadingNote>(predicate: #Predicate { !$0.isDeleted && $0.deletedAt == nil })
         guard let all = try? modelContext.fetch(descriptor) else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         return ids.compactMap { byID[$0] }
@@ -212,7 +212,7 @@ struct TopicClustersView: View {
             return
         }
 
-        let notes = appVM.allNotes.filter { !$0.isDeleted }
+        let notes = appVM.allNotes.filter { !$0.isInTrash }
         guard notes.count >= 3 else {
             errorMessage = "至少需要 3 条笔记才能聚类"
             return
@@ -251,7 +251,7 @@ struct TopicClustersView: View {
                 )
                 modelContext.insert(cluster)
             } catch {
-                // 命名失败时 fallback
+                errorMessage = "部分主题未能完成 AI 命名，已改用本地关键词。"
                 let cluster = TopicCluster(
                     name: "主题 \(keywords.first ?? "未命名")",
                     summary: "包含 \(groupNotes.count) 条相关笔记",
@@ -266,24 +266,11 @@ struct TopicClustersView: View {
         isGenerating = false
     }
 
-    private var currentAPIKey: String? {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        return KeychainService.loadAPIKey(for: provider)
-    }
-
-    private var currentModel: String {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        switch provider {
-        case .openAI: return UserDefaults.standard.string(forKey: "openAIModel") ?? provider.defaultModel
-        case .deepSeek: return UserDefaults.standard.string(forKey: "deepSeekModel") ?? provider.defaultModel
-        case .glm: return UserDefaults.standard.string(forKey: "glmModel") ?? provider.defaultModel
-        case .minimax, .aliyun, .doubao: return provider.savedModel
-        }
-    }
+    private var currentAPIKey: String? { AIProvider.selected.savedAPIKey }
 
     private func makeRunner(apiKey: String) -> AITaskRunner {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        let service = AIChatService(provider: provider, apiKey: apiKey, model: currentModel)
+        let provider = AIProvider.selected
+        let service = AIChatService(provider: provider, apiKey: apiKey, model: provider.savedModel)
         let cache = AIResultCache(context: modelContext)
         let quota = AIQuotaTracker()
         return AITaskRunner(service: service, cache: cache, quota: quota)

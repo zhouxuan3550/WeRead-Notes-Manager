@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RandomNoteView: View {
     @Environment(AppViewModel.self) private var appVM
+    @Environment(\.themePalette) private var palette
     @State private var currentNote: ReadingNote?
 
     var body: some View {
@@ -23,17 +24,18 @@ struct RandomNoteView: View {
                         if let chapter = note.chapter {
                             Text(chapter)
                                 .font(.system(size: 13))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(palette.textSecondary)
                         }
 
                         Text(note.highlight)
-                            .font(.system(size: 16))
-                            .lineSpacing(4)
+                            .font(.system(size: 19, design: .serif))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineSpacing(7)
                             .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.orange.opacity(0.08))
+                                    .fill(palette.surface)
                             )
 
                         if let userNote = note.userNote, !userNote.isEmpty {
@@ -55,7 +57,7 @@ struct RandomNoteView: View {
                             Button {
                                 appVM.markReviewed(note)
                             } label: {
-                                Label("已复习", systemImage: "checkmark.circle")
+                                Label(note.isReviewed ? "已复习" : "标记已复习", systemImage: note.isReviewed ? "checkmark.circle.fill" : "checkmark.circle")
                             }
                             .flatActionButton(height: 32)
                         }
@@ -66,7 +68,7 @@ struct RandomNoteView: View {
                 ContentUnavailableView(
                     "暂无笔记",
                     systemImage: "shuffle",
-                    description: Text("点击下方按钮随机抽取一条笔记")
+                    description: Text("同步或添加书摘后再来看看")
                 )
             }
         }

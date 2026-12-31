@@ -68,7 +68,7 @@ enum SearchSuggestionProvider {
 
         // 2. 标签
         for book in books {
-            for note in book.notes {
+            for note in book.activeNotes {
                 for tag in note.tags {
                     if tag.name.lowercased().contains(lower) {
                         candidates.insert("#\(tag.name)")

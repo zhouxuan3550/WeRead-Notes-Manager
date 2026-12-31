@@ -16,7 +16,7 @@ struct MenuBarContent: View {
         let now = Date()
         var count = 0
         for book in books {
-            for note in book.notes where !note.isDeleted {
+            for note in book.notes where !note.isInTrash {
                 if let next = note.nextReviewAt, next <= now {
                     count += 1
                 } else if note.nextReviewAt == nil {
@@ -29,7 +29,7 @@ struct MenuBarContent: View {
 
     private var todayImported: Int {
         let cal = Calendar.current
-        return books.flatMap(\.notes)
+        return books.flatMap(\.activeNotes)
             .filter { cal.isDateInToday($0.importedAt) }
             .count
     }
@@ -69,7 +69,7 @@ struct MenuBarContent: View {
 
             Button {
                 showMainWindow()
-                // 模拟点击 review 侧栏
+                NotificationCenter.default.post(name: .openReviewQueue, object: nil)
             } label: {
                 Label("去复习 (\(dueCount) 条)", systemImage: "rectangle.stack")
             }
@@ -110,8 +110,8 @@ struct MenuBarLabel: View {
 
     private var dueCount: Int {
         let now = Date()
-        return books.flatMap(\.notes)
-            .filter { !$0.isDeleted }
+        return books.flatMap(\.activeNotes)
+            .filter { !$0.isInTrash }
             .filter { note in
                 if let next = note.nextReviewAt { return next <= now }
                 return true
@@ -136,4 +136,8 @@ struct MenuBarLabel: View {
             }
         }
     }
+}
+
+extension Notification.Name {
+    static let openReviewQueue = Notification.Name("openReviewQueue")
 }

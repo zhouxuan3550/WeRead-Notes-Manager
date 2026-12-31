@@ -37,7 +37,7 @@ struct KnowledgeGraphBuilder {
         var nodeIndexByID: [String: Int] = [:]
 
         // 书籍节点
-        for book in books where !book.notes.isEmpty {
+        for book in books where !book.activeNotes.isEmpty {
             let id = book.id.uuidString
             let node = KGNode(
                 id: id,
@@ -67,7 +67,7 @@ struct KnowledgeGraphBuilder {
 
             let relatedBooks = Set(cluster.noteIDs.compactMap { noteID -> String? in
                 books.first { book in
-                    book.notes.contains { $0.id == noteID }
+                    book.activeNotes.contains { $0.id == noteID }
                 }?.id.uuidString
             })
             for bookID in relatedBooks {
@@ -78,7 +78,7 @@ struct KnowledgeGraphBuilder {
         }
 
         // 标签节点（与书籍共现）
-        for tag in tags where tag.notes.count >= 2 {
+        for tag in tags where tag.notes.filter { !$0.isInTrash }.count >= 2 {
             let id = tag.id
             let node = KGNode(
                 id: id,
@@ -91,7 +91,7 @@ struct KnowledgeGraphBuilder {
             nodeIndexByID[id] = nodes.count
             nodes.append(node)
 
-            let relatedBooks = Set(tag.notes.compactMap { note -> String? in
+            let relatedBooks = Set(tag.notes.filter { !$0.isInTrash }.compactMap { note -> String? in
                 note.book?.id.uuidString
             })
             for bookID in relatedBooks {

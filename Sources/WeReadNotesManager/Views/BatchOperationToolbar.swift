@@ -17,6 +17,7 @@ struct BatchOperationToolbar: View {
     @State private var showDeleteConfirm = false
     @State private var showAIChoice = false
     @State private var showExportChoice = false
+    @State private var showStackPreview = false
     @State private var statusMessage: String?
 
     var body: some View {
@@ -29,10 +30,40 @@ struct BatchOperationToolbar: View {
                     Text("已选 \(selectedNotes.count) 条")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.accent)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(Capsule().fill(palette.accent.opacity(0.18)))
+                .onTapGesture {
+                    showStackPreview.toggle()
+                }
+                .popover(isPresented: $showStackPreview, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("已选笔记预览")
+                                .font(.system(size: 12, weight: .bold))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+
+                        let stackItems = selectedNotes.prefix(4).map { n in
+                            StackCardItem(
+                                title: n.book?.title ?? "笔记",
+                                subtitle: String(n.highlight.prefix(28)),
+                                badgeText: n.chapter ?? "章节",
+                                badgeColor: palette.accent
+                            )
+                        }
+                        CardStackRevealView(items: Array(stackItems), maxVisible: 4)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
+                    }
+                    .frame(width: 320)
+                }
 
                 Divider().frame(height: 16)
 
@@ -54,13 +85,16 @@ struct BatchOperationToolbar: View {
 
                 // 复习
                 Button {
-                    appVM.batchMarkReviewed(selectedNotes, context: modelContext)
-                    onClear()
+                    if appVM.batchMarkReviewed(selectedNotes, context: modelContext) {
+                        onClear()
+                    } else {
+                        statusMessage = "未能保存复习进度，请重试"
+                    }
                 } label: {
                     Label("复习", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 12))
                 }
-                .flatActionButton(height: 32)
+                .buttonStyle(TactileButtonStyle(isAccent: false, cornerRadius: 6, minHeight: 28))
 
                 // 标签
                 Button {
@@ -336,6 +370,10 @@ private struct BatchAIChoiceSheet: View {
                         }
                     }
 
+                    Text("参与分析的笔记：\(selectedNotes.filter { !$0.isInTrash }.count) 条")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
                     if isProcessing {
                         HStack {
                             ProgressView().controlSize(.small)
@@ -392,6 +430,7 @@ private struct BatchAIChoiceSheet: View {
                             }
                             .flatActionButton(.accent, height: 32)
                         }
+                        .disabled(isProcessing)
                     }
 
                     if let errorMessage {
@@ -432,23 +471,19 @@ private struct BatchAIChoiceSheet: View {
     }
 
     private func runAI(_ task: AITask) {
-        guard !selectedNotes.isEmpty else { return }
-        guard let apiKey = KeychainService.loadAPIKey(for: .openAI), !apiKey.isEmpty else {
-            errorMessage = "请先在设置中配置 OpenAI API Key"
+        let service: AIChatService
+        let context: String
+        do {
+            context = try AINoteContext.build(selectedNotes)
+            service = try AIChatService.configured()
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
 
         isProcessing = true
         errorMessage = nil
         resultText = ""
-
-        let context = selectedNotes.prefix(20).map { note -> String in
-            var s = "【\((note.book?.title ?? "未知") + (note.chapter.map { " · \($0)" } ?? ""))】\n\(note.highlight)"
-            if let u = note.userNote, !u.isEmpty {
-                s += "\n想法：\(u)"
-            }
-            return s
-        }.joined(separator: "\n\n")
 
         let prompt: String
         switch task {
@@ -460,21 +495,15 @@ private struct BatchAIChoiceSheet: View {
             prompt = "找出以下笔记之间的关联、相似观点、矛盾之处：\n\n\(context)"
         }
 
-        let service = AIChatService(provider: .openAI, apiKey: apiKey, model: AIProvider.openAI.defaultModel)
-
         Task {
+            defer { isProcessing = false }
             do {
-                var collected = ""
                 for try await chunk in service.askStream(input: prompt) {
-                    collected += chunk
-                    await MainActor.run { resultText = collected }
+                    resultText += chunk
                 }
-                await MainActor.run { isProcessing = false }
             } catch {
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    isProcessing = false
-                }
+                resultText = ""
+                errorMessage = error.localizedDescription
             }
         }
     }

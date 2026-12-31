@@ -4,6 +4,8 @@ import SwiftData
 struct BookListView: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.themePalette) private var palette
+    @State private var pendingDeletion: Book?
     @State private var showAddBook = false
     @State private var newBookTitle = ""
     @State private var newBookAuthor = ""
@@ -37,7 +39,7 @@ struct BookListView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 14)], spacing: 18) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 18)], spacing: 20) {
                         ForEach(visibleBooks) { book in
                             Button {
                                 appVM.selectedBook = book
@@ -48,53 +50,56 @@ struct BookListView: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button("删除", role: .destructive) {
-                                    appVM.deleteBook(book, context: modelContext)
+                                    pendingDeletion = book
                                 }
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(24)
                 }
             }
+        }
+        .tint(palette.accent)
+        .alert("永久删除这本书？", isPresented: Binding(
+            get: { pendingDeletion != nil },
+            set: { if !$0 { pendingDeletion = nil } }
+        ), presenting: pendingDeletion) { book in
+            Button("取消", role: .cancel) {}
+            Button("永久删除", role: .destructive) {
+                appVM.deleteBook(book, context: modelContext)
+            }
+        } message: { book in
+            Text("《\(book.title)》及关联的 \(book.notes.count) 条笔记将永久删除，包括回收站中的笔记。此操作无法撤销。")
         }
         .sheet(isPresented: $showAddBook) {
             addBookSheet
         }
     }
 
-    private var bookSelection: Binding<UUID?> {
-        Binding(
-            get: { appVM.selectedBook?.id },
-            set: { newID in
-                appVM.selectedBook = appVM.filteredBooks(
-                    filterLowNoteBooks: filterLowNoteBooksOnImport,
-                    minNotesPerBook: minNotesPerImportedBook
-                ).first { $0.id == newID }
-                appVM.selectedNote = nil
-            }
-        )
-    }
-
     private func toolbar(visibleCount: Int) -> some View {
-        let stats = appVM.libraryStats
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("书籍")
-                    .font(.system(size: 15, weight: .semibold))
-                Text(bookStatsText(stats: stats, visibleCount: visibleCount))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 12) {
+            Text("书架")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+            Text(bookStatsText(stats: appVM.libraryStats, visibleCount: visibleCount))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
             Spacer()
             Button {
                 showAddBook = true
             } label: {
-                Image(systemName: "plus")
+                Label("添加书籍", systemImage: "plus")
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
             .help("添加书籍")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 24)
+        .frame(height: 60)
     }
 
     private var emptyTitle: String {
@@ -132,6 +137,7 @@ struct BookListView: View {
                     newBookTitle = ""
                     newBookAuthor = ""
                 }
+                .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("添加") {
                     guard !newBookTitle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
@@ -142,6 +148,7 @@ struct BookListView: View {
                     newBookAuthor = ""
                 }
                 .flatActionButton(.accent, height: 32)
+                .keyboardShortcut(.defaultAction)
                 .disabled(newBookTitle.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -153,39 +160,37 @@ struct BookListView: View {
 struct BookShelfCard: View {
     let book: Book
     let isSelected: Bool
+    @Environment(\.themePalette) private var palette
     @State private var isHovering = false
 
     var body: some View {
-        // 一次性算 thoughtCount，避免 contains + filter 走两遍。
-        let thoughtCount = book.notes.lazy.filter { $0.userNote?.isEmpty == false }.count
-        VStack(alignment: .leading, spacing: 9) {
-            BookCoverView(book: book, size: .large)
-                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(book.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(2)
-                Text(book.author ?? "未知作者")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text("\(book.notes.count) 条笔记")
-                    if thoughtCount > 0 {
-                        Text("· \(thoughtCount) 想法")
-                    }
-                }
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-            }
+        let notes = book.activeNotes
+        let thoughtCount = notes.lazy.filter { $0.userNote?.isEmpty == false }.count
+        VStack(spacing: 5) {
+            BookCoverView(book: book, size: .custom(width: 108, height: 148))
+                .padding(.bottom, 8)
+            Text(book.title)
+                .font(.headline)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(2, reservesSpace: true)
+            Text(book.author ?? "未知作者")
+                .font(.callout)
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+            Text(thoughtCount > 0 ? "\(notes.count) 笔记 · \(thoughtCount) 想法" : "\(notes.count) 条笔记")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
         }
-        .padding(10)
-        .glassPanel(isHighlighted: isSelected)
-        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isHovering)
-        .onHover { hovering in
-            isHovering = hovering
-        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(8)
+        .background(isSelected ? palette.selectionBackground : (isHovering ? palette.surfaceElevated : .clear),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .help(book.title)
+        .onHover { isHovering = $0 }
     }
 }

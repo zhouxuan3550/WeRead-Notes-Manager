@@ -19,7 +19,7 @@ struct ReadingTimelineView: View {
 
     private var timelineData: [TimelineMonth] {
         let calendar = Calendar.current
-        let notes = appVM.allNotes.filter { !$0.isDeleted }
+        let notes = appVM.allNotes.filter { !$0.isInTrash }
 
         // 按 (year, month) 分组
         var grouped: [String: [ReadingNote]] = [:]

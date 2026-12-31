@@ -124,9 +124,9 @@ enum FeynmanService {
         for note: ReadingNote,
         count: Int = 3,
         style: FeynmanStyle = .feynman,
-        provider: AIProvider = .openAI
+        provider: AIProvider = .selected
     ) async throws -> [FeynmanQuestion] {
-        let apiKey = KeychainService.loadAPIKey(for: provider) ?? ""
+        let apiKey = provider.savedAPIKey
         guard !apiKey.isEmpty else {
             throw FeynmanError.noAPIKey
         }
@@ -136,7 +136,7 @@ enum FeynmanService {
         let service = AIChatService(
             provider: provider,
             apiKey: apiKey,
-            model: modelFor(provider)
+            model: provider.savedModel
         )
 
         var collected = ""
@@ -153,9 +153,9 @@ enum FeynmanService {
         for notes: [ReadingNote],
         count: Int = 5,
         style: FeynmanStyle = .feynman,
-        provider: AIProvider = .openAI
+        provider: AIProvider = .selected
     ) async throws -> [FeynmanQuestion] {
-        let apiKey = KeychainService.loadAPIKey(for: provider) ?? ""
+        let apiKey = provider.savedAPIKey
         guard !apiKey.isEmpty else {
             throw FeynmanError.noAPIKey
         }
@@ -165,7 +165,7 @@ enum FeynmanService {
         let service = AIChatService(
             provider: provider,
             apiKey: apiKey,
-            model: modelFor(provider)
+            model: provider.savedModel
         )
 
         var collected = ""
@@ -181,9 +181,9 @@ enum FeynmanService {
     static func evaluateAnswer(
         question: FeynmanQuestion,
         userAnswer: String,
-        provider: AIProvider = .openAI
+        provider: AIProvider = .selected
     ) async throws -> FeynmanEvaluation {
-        let apiKey = KeychainService.loadAPIKey(for: provider) ?? ""
+        let apiKey = provider.savedAPIKey
         guard !apiKey.isEmpty else { throw FeynmanError.noAPIKey }
 
         let prompt = """
@@ -207,7 +207,7 @@ enum FeynmanService {
         let service = AIChatService(
             provider: provider,
             apiKey: apiKey,
-            model: modelFor(provider)
+            model: provider.savedModel
         )
 
         var collected = ""
@@ -233,7 +233,7 @@ enum FeynmanService {
             styleGuide = "应用题，考察实际运用能力"
         }
 
-        let notesText = notes.prefix(8).map { note -> String in
+        let notesText = notes.filter { !$0.isInTrash }.map { note -> String in
             """
             【\((note.book?.title ?? "未知书") + (note.chapter.map { " · \($0)" } ?? ""))】
             划线：\(note.highlight)
@@ -330,14 +330,6 @@ enum FeynmanService {
         }
     }
 
-    private static func modelFor(_ provider: AIProvider) -> String {
-        switch provider {
-        case .openAI: return AIProvider.openAI.defaultModel
-        case .deepSeek: return AIProvider.deepSeek.defaultModel
-        case .glm: return AIProvider.glm.defaultModel
-        case .minimax, .aliyun, .doubao: return provider.savedModel
-        }
-    }
 }
 
 // MARK: - 评估结果

@@ -204,27 +204,15 @@ struct PremiumGlassPanel: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        Group {
-            if #available(macOS 26.0, *) {
-                content
-                    .glassEffect(
-                        .regular
-                            .tint(isHighlighted ? palette.accent.opacity(0.20) : nil)
-                            .interactive(isHighlighted || isPressed),
-                        in: .rect(cornerRadius: cornerRadius)
-                    )
-            } else {
-                content
-                    .background(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(isHighlighted ? palette.selectionBackground.opacity(0.46) : palette.surfaceElevated.opacity(0.94))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(isHighlighted ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
-                    )
-            }
-        }
+        content
+            .background(
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
+                    .fill(isHighlighted ? palette.selectionBackground.opacity(0.46) : palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
+                    .strokeBorder(isHighlighted ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
+            )
         .animation(DesignSystem.Animation.fast, value: isHighlighted)
         .animation(DesignSystem.Animation.fast, value: isPressed)
     }
@@ -265,8 +253,8 @@ struct PremiumButtonStyle: ButtonStyle {
                 : palette.surfaceElevated
         case .accent:
             return isPressed
-                ? palette.accent.opacity(0.85)
-                : palette.accent
+                ? palette.actionFill.opacity(0.85)
+                : palette.actionFill
         case .secondary:
             return isPressed
                 ? palette.surface.opacity(0.9)
@@ -317,38 +305,18 @@ struct PremiumButtonStyle: ButtonStyle {
             .padding(.horizontal, size == .sm ? 12 : size == .lg ? 20 : 16)
             .frame(height: height)
 
-        Group {
-            if #available(macOS 26.0, *) {
-                label.glassEffect(
-                    glass,
-                    in: .rect(cornerRadius: DesignSystem.CornerRadius.sm)
-                )
-            } else {
-                label
-                    .background(
-                        RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                            .fill(backgroundColor(isPressed: configuration.isPressed, isEnabled: isEnabled))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
-                            .stroke(borderColor(isPressed: configuration.isPressed, isEnabled: isEnabled), lineWidth: 1)
-                    )
-            }
-        }
+        label
+            .background(
+                RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
+                    .fill(backgroundColor(isPressed: configuration.isPressed, isEnabled: isEnabled))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignSystem.CornerRadius.sm, style: .continuous)
+                    .stroke(borderColor(isPressed: configuration.isPressed, isEnabled: isEnabled), lineWidth: 1)
+            )
         .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
     }
 
-    @available(macOS 26.0, *)
-    private var glass: Glass {
-        let tint: Color?
-        switch style {
-        case .accent: tint = palette.accent
-        case .destructive: tint = palette.error
-        case .primary: tint = nil
-        case .secondary, .ghost: tint = palette.surface.opacity(0.28)
-        }
-        return .regular.tint(tint).interactive(isEnabled)
-    }
 }
 
 // MARK: - 扁平操作按钮（主题感知）
@@ -371,7 +339,7 @@ struct FlatActionButtonStyle: ButtonStyle {
         case .secondary:
             return palette.surfaceElevated.opacity(isPressed ? 0.58 : 0.72)
         case .accent:
-            return palette.accent.opacity(isPressed ? 0.78 : 0.9)
+            return palette.actionFill.opacity(isPressed ? 0.82 : 1)
         case .destructive:
             return palette.error.opacity(isPressed ? 0.72 : 0.82)
         }
@@ -399,39 +367,24 @@ struct FlatActionButtonStyle: ButtonStyle {
         let label = configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(foregroundColor)
-            .padding(.horizontal, 12)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
             .frame(height: height)
 
-        Group {
-            if #available(macOS 26.0, *) {
-                label.glassEffect(glass, in: .rect(cornerRadius: 6))
-            } else {
-                label
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(fillColor(isPressed: configuration.isPressed))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(borderColor, lineWidth: 0.8)
-                    )
-            }
-        }
+        label
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(fillColor(isPressed: configuration.isPressed))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(borderColor, lineWidth: 0.8)
+            )
         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
         .animation(DesignSystem.Animation.fast, value: isEnabled)
     }
 
-    @available(macOS 26.0, *)
-    private var glass: Glass {
-        let tint: Color?
-        switch style {
-        case .accent: tint = palette.accent
-        case .destructive: tint = palette.error
-        case .secondary: tint = nil
-        }
-        return .regular.tint(tint).interactive(isEnabled)
-    }
 }
 
 // MARK: - 专业卡片修饰符
@@ -479,11 +432,11 @@ struct AppFieldSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
                     .fill(palette.surface.opacity(isActive ? 0.94 : 0.72))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
                     .stroke(isActive ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
             )
     }
@@ -514,11 +467,11 @@ struct AppOptionSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
                     .fill(isSelected ? palette.selectionBackground.opacity(0.52) : palette.surface.opacity(0.44))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: min(8, cornerRadius), style: .continuous)
                     .stroke(isSelected ? palette.accent.opacity(0.42) : palette.borderSubtle, lineWidth: 0.8)
             )
     }

@@ -6,7 +6,7 @@ struct ExportService {
 
     func exportFavorites() -> String {
         let descriptor = FetchDescriptor<ReadingNote>(
-            predicate: #Predicate { $0.isFavorite }
+            predicate: #Predicate { !$0.isDeleted && $0.deletedAt == nil && $0.isFavorite }
         )
         let notes = SafePersistence.fetch(modelContext, descriptor, label: "exportFavorites")
         return MarkdownExporter().exportNotes(notes)
@@ -14,14 +14,14 @@ struct ExportService {
 
     func exportUnreviewed() -> String {
         let descriptor = FetchDescriptor<ReadingNote>(
-            predicate: #Predicate { !$0.isReviewed }
+            predicate: #Predicate { !$0.isDeleted && $0.deletedAt == nil && !$0.isReviewed }
         )
         let notes = SafePersistence.fetch(modelContext, descriptor, label: "exportUnreviewed")
         return MarkdownExporter().exportNotes(notes)
     }
 
     func exportBook(_ book: Book) -> String {
-        return MarkdownExporter().exportNotes(book.notes, bookTitle: book.title)
+        return MarkdownExporter().exportNotes(book.activeNotes, bookTitle: book.title)
     }
 
     func exportAll() -> String {

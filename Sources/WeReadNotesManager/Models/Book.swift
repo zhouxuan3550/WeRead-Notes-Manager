@@ -14,6 +14,9 @@ final class Book {
     @Relationship(deleteRule: .cascade, inverse: \ReadingNote.book)
     var notes: [ReadingNote]
 
+    // 保留原始关系供回收站恢复和彻底删除使用。
+    var activeNotes: [ReadingNote] { notes.filter { !$0.isInTrash } }
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -35,4 +38,9 @@ final class Book {
         self.lastImportedAt = lastImportedAt
         self.notes = notes
     }
+}
+
+extension ReadingNote {
+    // SwiftData 保存后，同一上下文的 isDeleted 可能变回 false，需同时检查删除时间。
+    var isInTrash: Bool { deletedAt != nil || isDeleted }
 }

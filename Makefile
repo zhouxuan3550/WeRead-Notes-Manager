@@ -37,8 +37,9 @@ app: build
 	mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
 	mkdir -p "$(APP_BUNDLE)/Contents/Resources"
 	cp .build/release/$(EXEC_NAME) "$(APP_BUNDLE)/Contents/MacOS/"
-	cp Sources/WeReadNotesManager/Resources/AppIcon.icns "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
-	cp Info.plist "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
+	cp Sources/WeReadNotesManager/Resources/AppIcon.icns "$(APP_BUNDLE)/Contents/Resources/"
+	cp Sources/WeReadNotesManager/Resources/SidebarLogo.png "$(APP_BUNDLE)/Contents/Resources/"
+	cp Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
 	@echo "Done: $(APP_BUNDLE)"
 
 dmg: app

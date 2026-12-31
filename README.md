@@ -5,7 +5,7 @@
 如果你也有这种感觉：微信读书里收藏了很多句子，当时很受触动，过几天就沉进列表里，再也没被重新看见。**树懒书摘** 想解决的就是这件事：让你的书摘不只是“存起来”，而是能被重新遇见、重新组织、重新使用。
 
 <p>
-  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.2"><strong>下载 1.2</strong></a>
+  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v2.0"><strong>下载树懒书摘 2.0</strong></a>
   ·
   <a href="#主要功能">主要功能</a>
   ·
@@ -16,6 +16,10 @@
 <img width="2154" height="1806" alt="1" src="https://github.com/user-attachments/assets/015d6c91-5701-40ee-8a35-7e88769b74d6" />
 <img width="2154" height="1806" alt="2" src="https://github.com/user-attachments/assets/9814ddd7-bb7b-4b56-ad5e-b6fdfdabaabc" />
 
+
+## 2.0 的变化
+
+首页直接进入书摘和待复习队列。书架、章节、摘录和想法使用统一的阅读布局，提供四种配色。同步会识别已导入笔记的变化，并保留本地修改。备份使用包含已提交 WAL 内容的独立快照。升级前建议先备份。
 
 ## 适合谁
 
@@ -68,25 +72,25 @@
 
 ### 本地优先
 
-应用是 macOS 原生应用。API Key 等敏感信息不会打进安装包，运行时配置保存在你的本机环境中。
+树懒书摘是一款免费开源的 macOS 原生应用，使用第三方 AI 服务可能产生费用。API Key 等敏感信息不会打进安装包，运行时配置保存在你的本机环境中。
 
 ## 隐私与安全
 
 - 安装包不包含你的微信读书 Key 或任何 AI API Key。
 - API Key 保存到 macOS Keychain，不会写入仓库、README 或 DMG 构建脚本。
 - 书摘数据默认保存在本机 Application Support 目录。
-- iCloud 快照需要你在设置里手动开启，开启后才会把本地书摘库快照写入 iCloud Drive。
+- iCloud Drive 启动自动上传默认关闭；也可手动上传。云端快照是 JSON，应用不另加密。恢复本地数据库前会创建回退副本，重启时才应用恢复。
 - AI 功能只在你主动点击问答、总结或写作相关操作时调用对应供应商接口；发送内容取决于你选择的笔记和问题。
-- 当前 DMG 使用本地打包签名，Beta 阶段可能出现 macOS 安全提示。后续公开正式版建议接入 Developer ID 签名与 notarization。
+- 2.0 安装包使用本地临时签名（ad-hoc），未通过 Apple 公证。macOS 可能阻止首次打开。
 
 ## 下载安装
 
-在 Release 页面下载对应版本：
+适用于 macOS 14 及以上版本。请在「关于本机」查看芯片类型，升级前建议先备份书摘库。
 
-- Apple Silicon Mac：`树懒书摘-<版本号>-arm64.dmg`
-- Intel Mac：`树懒书摘-<版本号>-x86_64.dmg`
+- [Apple Silicon（M 系列）下载](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v2.0/SlothBookNotes-2.0-arm64.dmg)
+- [Intel Mac 下载](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v2.0/SlothBookNotes-2.0-x86_64.dmg)
 
-下载地址：[v1.2 Release](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v1.2)
+[查看 2.0 发布说明和校验值](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v2.0)
 
 ## 本地开发
 
@@ -100,15 +104,15 @@ swift run WeReadNotesManager
 项目提供了可复用的 DMG 打包脚本：
 
 ```bash
-scripts/package_dmg.sh 1.2 arm64
-scripts/package_dmg.sh 1.2 x86_64
+scripts/package_dmg.sh 2.0 arm64
+scripts/package_dmg.sh 2.0 x86_64
 ```
 
-生成的安装包会输出到 `dist/` 目录。
+生成的安装包会输出到 `dist/2.0/` 目录。同名文件已存在时会停止，避免覆盖以前的构建。
 
 ## 状态
 
-当前版本是 `1.2`。核心流程已覆盖同步、书籍整理、复习、搜索、导出和 AI 辅助；仍建议在大规模导入前保留本地备份。
+当前源码版本是 `2.0`，可下载版本以 Releases 为准。核心流程已覆盖同步、书籍整理、复习、搜索、导出和 AI 辅助；仍建议在大规模导入前保留本地备份。
 
 欢迎提交 issue，尤其是同步失败、导入异常、界面错位和崩溃日志。
 

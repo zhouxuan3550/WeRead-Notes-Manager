@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// 简化版 SM-2 间隔重复算法。
 ///
@@ -65,6 +66,20 @@ struct SRSState {
 }
 
 enum SpacedRepetitionService {
+    /// 仅推迟到明天，不计入复习次数。失败时只恢复本次修改。
+    static func snooze(_ note: ReadingNote, context: ModelContext, now: Date = Date()) -> Bool {
+        guard note.modelContext === context, !note.isInTrash,
+              let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now) else { return false }
+        let previous = (note.nextReviewAt, note.updatedAt)
+        note.nextReviewAt = tomorrow
+        note.updatedAt = now
+        guard SafePersistence.save(context, label: "review:snooze") else {
+            (note.nextReviewAt, note.updatedAt) = previous
+            return false
+        }
+        return true
+    }
+
     /// 计算评分后的新状态（不修改原对象）。
     static func nextState(after grade: ReviewGrade, current: SRSState, now: Date = Date()) -> SRSState {
         var ease = current.easeFactor

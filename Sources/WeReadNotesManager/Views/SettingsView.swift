@@ -2,8 +2,35 @@ import AppKit
 import SwiftUI
 import SwiftData
 
+// MARK: - 设置分栏定义
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case sync = "同步与导入"
+    case weRead = "微信读书 API"
+    case ai = "AI 智能"
+    case data = "数据与备份"
+    case general = "通用设置"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .sync: return "arrow.triangle.2.circlepath"
+        case .weRead: return "key.fill"
+        case .ai: return "brain"
+        case .data: return "externaldrive"
+        case .general: return "gearshape"
+        }
+    }
+}
+
+// MARK: - 主设置视图
+
 struct SettingsView: View {
     @Environment(AppViewModel.self) private var appVM
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.themePalette) private var palette
+
     @AppStorage("skipDuplicates") private var skipDuplicates = true
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
     @AppStorage("minNotesPerImportedBook") private var minNotesPerImportedBook = 5
@@ -19,499 +46,650 @@ struct SettingsView: View {
     @AppStorage("minimaxModel") private var minimaxModel = AIProvider.minimax.defaultModel
     @AppStorage("aliyunModel") private var aliyunModel = AIProvider.aliyun.defaultModel
     @AppStorage("doubaoModel") private var doubaoModel = AIProvider.doubao.defaultModel
+
+    @State private var selectedTab: SettingsTab = .sync
     @State private var weReadAPIKey = KeychainService.loadWeReadAPIKey() ?? ""
     @State private var aiKeys: [AIProvider: String] = Dictionary(
         uniqueKeysWithValues: AIProvider.allCases.map { ($0, KeychainService.loadAPIKey(for: $0) ?? "") }
     )
+
     @State private var settingsMessage: String?
     @State private var dataActionMessage: String?
     @State private var cloudSyncMessage: String?
+    @State private var pendingRevision: String?
     @State private var isCloudSyncing = false
     @State private var isCheckingUpdate = false
     @State private var updateStatusMessage: String?
     @State private var latestReleaseURL: URL?
     @State private var cloudSnapshotDate: Date? = ICloudSyncService.latestSnapshotDate()
     @State private var backupCount: Int = AutoBackupService.listBackups().count
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.themePalette) private var palette
+    @State private var healthReport: HealthReport?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                importSettingsSection
-                cloudSyncSection
-                aiSettingsSection
-                appearanceSection
-                exportSettingsSection
-                dataManagementSection
-                aboutUpdateSection
+        VStack(alignment: .leading, spacing: 18) {
+            Label("设置", systemImage: "gearshape")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
+            topTabBar
+                .padding(.horizontal, 20)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 20) {
+                    switch selectedTab {
+                    case .sync:
+                        syncTabContent
+                    case .weRead:
+                        weReadTabContent
+                    case .ai:
+                        aiTabContent
+                    case .data:
+                        dataTabContent
+                    case .general:
+                        generalTabContent
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 32)
+                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
+        }
+        .frame(minWidth: 680, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity, alignment: .topLeading)
+        .background(palette.background)
+        .alert("替换 iCloud 上已有的快照？", isPresented: Binding(
+            get: { pendingRevision != nil }, set: { if !$0 { pendingRevision = nil } }
+        ), presenting: pendingRevision) { revision in
+            Button("取消", role: .cancel) {}
+            Button("保留副本并替换", role: .destructive) { uploadToICloud(mode: .confirmed(revision)) }
+        } message: { _ in
+            Text("如需合并其他设备的新内容，请先取消并拉取同步。继续会保留旧快照副本，再用本机内容替换。")
         }
     }
 
-    // MARK: - 外观（主题）
-
-    private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "paintbrush.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("外观")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("切换主题，主题立即生效")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            ThemeSwitcher(store: ThemeStore.shared)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassPanel()
-    }
-
-    // MARK: - 模块化设置区域
-    
-    private var importSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("导入与同步")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("配置微信读书同步和导入行为")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("导入时跳过重复笔记", isOn: $skipDuplicates)
-                    Toggle("屏蔽少量笔记书籍", isOn: $filterLowNoteBooksOnImport)
-                    if filterLowNoteBooksOnImport {
-                        HStack(spacing: 8) {
-                            Stepper("", value: $minNotesPerImportedBook, in: 1...50)
-                                .labelsHidden()
-                                .frame(width: 28)
-                            Text("少于 \(minNotesPerImportedBook) 条笔记的书不导入，也不在书架显示")
-                                .font(.system(size: 13))
+    private var topTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(SettingsTab.allCases) { tab in
+                let selected = selectedTab == tab
+                Button {
+                    selectedTab = tab
+                } label: {
+                    HStack(spacing: 5) {
+                        Label(tab.rawValue, systemImage: tab.icon)
+                        if shouldShowBadge(for: tab) {
+                            Image(systemName: "exclamationmark.circle")
+                                .foregroundStyle(palette.warning)
+                                .accessibilityLabel("未配置")
                         }
                     }
-                    Toggle("导入后自动打开书籍", isOn: $autoOpenAfterImport)
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "clock.badge.checkmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                            .frame(width: 18)
-                        Text("启动时不会自动同步微信读书，避免每次打开都被同步流程打断；需要更新时，在首页或导入面板手动同步。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
+                    .padding(.horizontal, 9)
+                    .frame(height: 32)
+                    .background(selected ? palette.selectionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private func shouldShowBadge(for tab: SettingsTab) -> Bool {
+        switch tab {
+        case .weRead:
+            return weReadAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .ai:
+            return aiKeys.values.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        case .sync, .data, .general:
+            return false
+        }
+    }
+
+    // MARK: - Tab 1: 同步与导入
+
+    private var syncTabContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            sectionHeader("微信读书同步与导入配置")
+
+            settingsGroup {
+                settingsRow(
+                    title: "导入时跳过重复笔记",
+                    subtitle: "比对笔记内容哈希指纹，本地已有的划线自动忽略，防止重复累积"
+                ) {
+                    Toggle("导入时跳过重复笔记", isOn: $skipDuplicates)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.accent)
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "屏蔽少量笔记书籍",
+                    subtitle: "少于设定条数（当前：\(minNotesPerImportedBook) 条）的试读或略读书籍不导入书架"
+                ) {
+                    HStack(spacing: 8) {
+                        if filterLowNoteBooksOnImport {
+                            HStack(spacing: 4) {
+                                Stepper("最低笔记条数", value: $minNotesPerImportedBook, in: 1...50)
+                                    .labelsHidden()
+                                Text("\(minNotesPerImportedBook) 条")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                        }
+                        Toggle("屏蔽少量笔记书籍", isOn: $filterLowNoteBooksOnImport)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .tint(palette.accent)
                     }
-                
-                Divider().padding(.vertical, 4)
-                
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("微信读书 API Key")
-                        .font(.system(size: 13, weight: .medium))
-                    SecureField("wrk- 开头的 Key", text: $weReadAPIKey)
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "导入后自动打开书籍",
+                    subtitle: "每次同步或导入完成后，主视图自动定位并打开最新更新的书籍"
+                ) {
+                    Toggle("导入后自动打开书籍", isOn: $autoOpenAfterImport)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.accent)
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "启动同步策略",
+                    subtitle: "默认不开启启动静默同步，避免频繁阻塞使用；可在首页或侧栏随时按需发起"
+                ) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.accent)
+                        Text("按需触发")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+            }
+
+            sectionHeader("文件与外部书摘导入")
+
+            settingsGroup {
+                settingsRow(
+                    title: "支持从外部文件导入划线",
+                    subtitle: "支持导入 Markdown、TXT 及微信读书应用直接导出的文本笔记文件"
+                ) {
+                    Button {
+                        appVM.selectedSidebarItem = .dashboard
+                    } label: {
+                        Label("前往导入面板", systemImage: "square.and.arrow.down")
+                    }
+                    .flatActionButton(height: 30)
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: 微信读书 API
+
+    private var weReadTabContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            sectionHeader("微信读书开发者授权与凭据")
+
+            settingsGroup {
+                settingsRow(
+                    title: "微信读书 API Key (wrk-Token / Cookie)",
+                    subtitle: "密钥将加密存储于系统钥匙串中，仅在发起云端同步时与微信读书交互"
+                ) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(weReadAPIKey.isEmpty ? palette.warning : palette.success)
+                            .frame(width: 6, height: 6)
+                        Text(weReadAPIKey.isEmpty ? "未配置" : "已绑定")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(weReadAPIKey.isEmpty ? palette.warning : palette.textSecondary)
+                    }
+                }
+
+                rowDivider
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SecureField("wrk- 开头的 API Key 或 Cookie 凭据", text: $weReadAPIKey)
                         .textFieldStyle(.roundedBorder)
+
                     HStack(spacing: 8) {
                         Button {
                             pasteInto(&weReadAPIKey)
                         } label: {
                             Label("粘贴", systemImage: "doc.on.clipboard")
                         }
+                        .flatActionButton(height: 30)
+
                         Button {
                             saveWeReadKey()
                         } label: {
-                            Label("保存", systemImage: "key")
+                            Label("保存凭据", systemImage: "key")
                         }
+                        .flatActionButton(.accent, height: 30)
                         .disabled(weReadAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("清除") {
-                            clearWeReadKey()
+
+                        if !weReadAPIKey.isEmpty {
+                            Button("清除") {
+                                clearWeReadKey()
+                            }
+                            .flatActionButton(height: 30)
                         }
+
+                        Spacer()
+
+                        if let settingsMessage {
+                            Text(settingsMessage)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.accent)
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+            }
+
+            sectionHeader("获取凭据指南")
+
+            settingsGroup {
+                settingsRow(
+                    title: "如何获取微信读书凭据？",
+                    subtitle: "在电脑浏览器登录微信读书网页版（weread.qq.com），按 F12 打开开发者工具，在 Application -> Cookies 中复制 wr_skey 或网络请求头中的 wrk- Token，粘贴保存即可。"
+                ) {
+                    Button {
+                        if let url = URL(string: "https://weread.qq.com") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Label("打开微信读书网页版", systemImage: "safari")
                     }
                     .flatActionButton(height: 30)
                 }
             }
         }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
     }
-    
-    private var aiSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "brain")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("AI 配置")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("设置 AI 供应商和 API Key")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+
+    // MARK: - Tab 3: AI 智能
+
+    private var aiTabContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            sectionHeader("AI 服务")
+
+            settingsGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("AI 服务商", selection: $aiProviderRaw) {
+                        ForEach(AIProvider.allCases) { provider in
+                            Text(provider.label).tag(provider.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: aiProviderRaw) { settingsMessage = nil }
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
             }
-            
-            VStack(alignment: .leading, spacing: 12) {
-                aiProviderSelector
-                
-                aiProviderPanel(selectedAIProvider)
-            }
-            
-            if let settingsMessage {
-                Text(settingsMessage)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
-    }
-    
-    private func aiProviderPanel(_ provider: AIProvider) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(palette.accentSoft)
-                    .frame(width: 22, height: 22)
-                    .overlay(
-                        Text(String(provider.label.prefix(1)))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                    )
-                Text(provider.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-            }
-            
-            SecureField(provider.keyPlaceholder, text: Binding(
-                get: { aiKeys[provider] ?? "" },
-                set: { aiKeys[provider] = $0 }
-            ))
-            .textFieldStyle(.roundedBorder)
-            
-            HStack(spacing: 8) {
-                Text("模型")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textSecondary)
-                TextField(provider.defaultModel, text: modelBinding(for: provider))
+
+            sectionHeader("\(selectedAIProvider.label) 模型与密钥配置")
+
+            settingsGroup {
+                settingsRow(
+                    title: "\(selectedAIProvider.label) API Key",
+                    subtitle: "保存在本地系统钥匙串，用于 AI 智能助手与深度对话"
+                ) {
+                    let hasKey = !(aiKeys[selectedAIProvider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(hasKey ? palette.success : palette.warning)
+                            .frame(width: 6, height: 6)
+                        Text(hasKey ? "已配置" : "未设置")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(hasKey ? palette.textSecondary : palette.warning)
+                    }
+                }
+
+                rowDivider
+
+                VStack(alignment: .leading, spacing: 12) {
+                    SecureField(selectedAIProvider.keyPlaceholder, text: Binding(
+                        get: { aiKeys[selectedAIProvider] ?? "" },
+                        set: { aiKeys[selectedAIProvider] = $0 }
+                    ))
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 160)
-                Spacer()
-                Button {
-                    pasteAIKey(for: provider)
-                } label: {
-                    Label("粘贴", systemImage: "doc.on.clipboard")
+
+                    HStack(spacing: 12) {
+                        Text("模型名称")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+
+                        TextField(selectedAIProvider.defaultModel, text: modelBinding(for: selectedAIProvider))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 170)
+
+                        Spacer()
+
+                        Button {
+                            pasteAIKey(for: selectedAIProvider)
+                        } label: {
+                            Label("粘贴", systemImage: "doc.on.clipboard")
+                        }
+                        .flatActionButton(height: 30)
+
+                        Button {
+                            saveAIKey(for: selectedAIProvider)
+                        } label: {
+                            Label("保存配置", systemImage: "key")
+                        }
+                        .flatActionButton(.accent, height: 30)
+                        .disabled((aiKeys[selectedAIProvider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if !(aiKeys[selectedAIProvider] ?? "").isEmpty {
+                            Button("清除") {
+                                clearAIKey(for: selectedAIProvider)
+                            }
+                            .flatActionButton(height: 30)
+                        }
+                    }
+
+                    if let settingsMessage {
+                        Text(settingsMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.accent)
+                    }
                 }
-                Button {
-                    saveAIKey(for: provider)
-                } label: {
-                    Label("保存", systemImage: "key")
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+            }
+        }
+    }
+
+    // MARK: - Tab 3: 数据与备份
+
+    private var dataTabContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            sectionHeader("云端快照同步 (iCloud Drive)")
+
+            settingsGroup {
+                settingsRow(
+                    title: "启动时自动上传快照",
+                    subtitle: "启动时写入个人 iCloud Drive。快照为可读 JSON，应用不另行加密。"
+                ) {
+                    Toggle("启动时自动上传快照", isOn: $iCloudSnapshotSyncEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(palette.accent)
                 }
-                .disabled((aiKeys[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("清除") {
-                    clearAIKey(for: provider)
+
+                rowDivider
+
+                settingsRow(
+                    title: "iCloud 快照管理",
+                    subtitle: cloudSnapshotDate != nil ? "最新云端快照：\(cloudSnapshotDate!.shortString)" : "尚未创建云端快照"
+                ) {
+                    HStack(spacing: 8) {
+                        Button {
+                            uploadToICloud()
+                        } label: {
+                            Label("上传快照", systemImage: "icloud.and.arrow.up")
+                        }
+                        .flatActionButton(.accent, height: 30)
+                        .disabled(isCloudSyncing || appVM.allNotes.isEmpty)
+
+                        Button {
+                            downloadFromICloud()
+                        } label: {
+                            Label("拉取同步", systemImage: "icloud.and.arrow.down")
+                        }
+                        .flatActionButton(height: 30)
+                        .disabled(isCloudSyncing)
+
+                        Button {
+                            openICloudFolder()
+                        } label: {
+                            Label("打开目录", systemImage: "folder")
+                        }
+                        .flatActionButton(height: 30)
+                    }
+                }
+
+                if let cloudSyncMessage {
+                    rowDivider
+                    HStack {
+                        Text(cloudSyncMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(cloudSyncMessage.contains("失败") ? palette.error : palette.textSecondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
                 }
             }
-            .flatActionButton(height: 30)
+
+            sectionHeader("本地数据库与安全维护")
+
+            settingsGroup {
+                settingsRow(
+                    title: "数据库存储位置",
+                    subtitle: storeURL?.path ?? "由 SwiftData 托管于应用沙盒中"
+                ) {
+                    if let storeURL {
+                        Button("复制路径") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(storeURL.path, forType: .string)
+                            dataActionMessage = "已复制数据库路径"
+                        }
+                        .flatActionButton(height: 28)
+                    }
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "自动增量备份",
+                    subtitle: "本地保留 7 天备份（当前已有 \(backupCount) 个快照，启动及每 6 小时自动执行）"
+                ) {
+                    HStack(spacing: 8) {
+                        Button("打开备份目录") {
+                            if let url = AutoBackupService.latestBackupURL()?.deletingLastPathComponent() {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .flatActionButton(height: 28)
+
+                        Toggle("自动增量备份", isOn: $autoBackupEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .tint(palette.accent)
+                    }
+                }
+
+                rowDivider
+
+                settingsRow(
+                    title: "数据导出与维护",
+                    subtitle: "一键导出全库 Markdown 文档、手动备份/还原数据库，或执行完整自检"
+                ) {
+                    HStack(spacing: 8) {
+                        Button("导出全部") {
+                            exportAllData()
+                        }
+                        .flatActionButton(height: 28)
+
+                        Button("立即备份") {
+                            backupDatabase()
+                        }
+                        .flatActionButton(height: 28)
+
+                        Button("恢复备份") {
+                            restoreDatabase()
+                        }
+                        .flatActionButton(height: 28)
+
+                        Button {
+                            healthReport = DataHealthCheckService.runFullCheck(books: appVM.books, allNotes: appVM.allNotes)
+                        } label: {
+                            Label("健康自检", systemImage: "stethoscope")
+                        }
+                        .flatActionButton(.accent, height: 28)
+                    }
+                }
+
+                if let dataActionMessage {
+                    rowDivider
+                    HStack {
+                        Text(dataActionMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(dataActionMessage.contains("失败") ? palette.error : palette.textSecondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                }
+            }
+
+            if let healthReport {
+                AsciiDataHudView(
+                    title: "数据库健康自检",
+                    lines: [
+                        ("笔记", "\(healthReport.totalNotes)"),
+                        ("书籍", "\(healthReport.totalBooks)"),
+                        ("发现问题", "\(healthReport.issues.count)"),
+                        ("无归属笔记", "\(healthReport.byCategory[.orphan]?.count ?? 0)"),
+                        ("重复笔记", "\(healthReport.byCategory[.duplicate]?.count ?? 0)"),
+                        ("状态", healthReport.summary.error > 0 ? "存在错误" : "未发现错误")
+                    ],
+                    accentColor: healthReport.summary.error > 0 ? palette.warning : palette.success
+                )
+            }
         }
-        .padding(.vertical, 2)
     }
+
+    // MARK: - Tab 4: 通用设置
+
+    private var generalTabContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            sectionHeader("界面视觉主题")
+
+            settingsGroup {
+                VStack(alignment: .leading, spacing: 14) {
+                    ThemeSwitcher(store: ThemeStore.shared)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+            }
+
+            sectionHeader("默认导出格式偏好")
+
+            settingsGroup {
+                settingsRow(
+                    title: "默认导出文档格式",
+                    subtitle: "单本书籍或书摘卡片在执行一键导出时优先采用的文件格式"
+                ) {
+                    Picker("导出格式", selection: $defaultExportFormat) {
+                        ForEach(ExportFormat.allCases) { format in
+                            Text(format.title).tag(format.title)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .onAppear {
+                        if !ExportFormat.allCases.contains(where: { $0.title == defaultExportFormat }) {
+                            defaultExportFormat = "Markdown"
+                        }
+                    }
+                    .frame(width: 136)
+                }
+            }
+
+            sectionHeader("关于树懒书摘与版本更新")
+
+            settingsGroup {
+                settingsRow(
+                    title: "树懒书摘 v\(AppUpdateService.currentVersion)",
+                    subtitle: updateStatusMessage ?? "从 GitHub 官方发布页检查最新版本与变更日志"
+                ) {
+                    HStack(spacing: 8) {
+                        Button {
+                            checkForUpdates()
+                        } label: {
+                            Label("检查更新", systemImage: "arrow.clockwise")
+                        }
+                        .flatActionButton(.accent, height: 28)
+                        .disabled(isCheckingUpdate)
+
+                        Button {
+                            NSWorkspace.shared.open(latestReleaseURL ?? AppUpdateService.releasesURL)
+                        } label: {
+                            Label("打开发布页", systemImage: "safari")
+                        }
+                        .flatActionButton(height: 28)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 分组与设置项
+
+    private func settingsGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func settingsRow<Control: View>(
+        title: String,
+        subtitle: String? = nil,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            control()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .opacity(0.35)
+            .padding(.horizontal, 18)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(palette.textPrimary)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.bottom, -8)
+    }
+
+    // MARK: - 内部逻辑方法
 
     private var selectedAIProvider: AIProvider {
         AIProvider(rawValue: aiProviderRaw) ?? .openAI
-    }
-
-    private var aiProviderSelector: some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
-            spacing: 2
-        ) {
-            ForEach(AIProvider.allCases) { provider in
-                Button {
-                    aiProviderRaw = provider.rawValue
-                    settingsMessage = nil
-                } label: {
-                    Text(provider.label)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(aiProviderRaw == provider.rawValue ? palette.textPrimary : palette.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(aiProviderRaw == provider.rawValue ? palette.surfaceElevated.opacity(0.72) : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(palette.surface.opacity(0.58))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(palette.borderSubtle, lineWidth: 0.8)
-        )
-    }
-    
-    private var exportSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.success)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("导出设置")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("配置笔记导出格式和默认选项")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            
-            HStack {
-                Text("默认导出格式")
-                    .font(.system(size: 13))
-                Spacer()
-                Menu {
-                    ForEach(["Markdown", "TXT", "PDF"], id: \.self) { format in
-                        Button(format) {
-                            defaultExportFormat = format
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(defaultExportFormat)
-                            .font(.system(size: 13, weight: .medium))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: 120, height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.surfaceElevated.opacity(0.72))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(palette.borderSubtle, lineWidth: 0.8)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
-    }
-    
-    private var cloudSyncSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "icloud")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.blue)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("云端同步")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("通过 iCloud Drive 同步书摘库")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if isCloudSyncing {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-            
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle("启动时自动上传快照", isOn: $iCloudSnapshotSyncEnabled)
-                
-                HStack(spacing: 10) {
-                Button {
-                    uploadToICloud()
-                } label: {
-                    Label("上传", systemImage: "icloud.and.arrow.up")
-                }
-                    .flatActionButton(.accent, height: 30)
-                    .disabled(isCloudSyncing || appVM.allNotes.isEmpty)
-                    
-                Button {
-                    downloadFromICloud()
-                } label: {
-                    Label("拉取", systemImage: "icloud.and.arrow.down")
-                }
-                    .flatActionButton(height: 30)
-                    .disabled(isCloudSyncing)
-                    
-                Button {
-                    openICloudFolder()
-                } label: {
-                    Label("文件夹", systemImage: "folder")
-                }
-                    .flatActionButton(height: 30)
-                }
-                
-                VStack(alignment: .leading, spacing: 4) {
-                    if let cloudSnapshotDate {
-                        Text("云端快照：\(cloudSnapshotDate.shortString)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("还没有云端快照")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                    if let cloudSyncMessage {
-                        Text(cloudSyncMessage)
-                            .font(.system(size: 11))
-                            .foregroundStyle(cloudSyncMessage.contains("失败") ? .red : .secondary)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
-    }
-    
-    private var dataManagementSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "folder")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.purple)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("数据管理")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("备份、恢复和导出数据")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("数据库位置")
-                        .font(.system(size: 12, weight: .medium))
-                    if let storeURL = storeURL {
-                        Text(storeURL.path)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .textSelection(.enabled)
-                    } else {
-                        Text("由 SwiftData 自动管理")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    Button("导出全部") {
-                        exportAllData()
-                    }
-                    .flatActionButton(height: 30)
-                    
-                    Button("立即备份") {
-                        backupDatabase()
-                    }
-                    .flatActionButton(height: 30)
-                    
-                    Button("恢复备份") {
-                        restoreDatabase()
-                    }
-                    .flatActionButton(height: 30)
-                    
-                    Button {
-                        appVM.selectedSidebarItem = .syncHistory
-                    } label: {
-                        Label("同步历史", systemImage: "clock.arrow.circlepath")
-                    }
-                    .flatActionButton(height: 30)
-                }
-                
-                Toggle("自动备份（启动 + 每 6 小时）", isOn: $autoBackupEnabled)
-                
-                HStack(spacing: 4) {
-                    Text("\(backupCount) 个备份文件，保留 7 天")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                    Button("打开备份目录") {
-                        if let url = AutoBackupService.latestBackupURL()?.deletingLastPathComponent() {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.blue)
-                }
-            }
-            
-            if let dataActionMessage {
-                Text(dataActionMessage)
-                    .font(.system(size: 12))
-                    .foregroundStyle(dataActionMessage.contains("失败") ? .red : .secondary)
-            }
-        }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
-    }
-
-    private var aboutUpdateSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("关于与更新")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("当前版本 \(AppUpdateService.currentVersion)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if isCheckingUpdate {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    checkForUpdates()
-                } label: {
-                    Label("检查更新", systemImage: "arrow.clockwise")
-                }
-                .flatActionButton(.accent, height: 30)
-                .disabled(isCheckingUpdate)
-
-                Button {
-                    NSWorkspace.shared.open(latestReleaseURL ?? AppUpdateService.releasesURL)
-                } label: {
-                    Label("打开发布页", systemImage: "safari")
-                }
-                .flatActionButton(height: 30)
-            }
-
-            Text(updateStatusMessage ?? "会从 GitHub Releases 检查最新版。自动下载安装需要后续接入签名与 notarization。")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .premiumGlassPanel(cornerRadius: DesignSystem.CornerRadius.md, elevation: .sm)
     }
 
     private var storeURL: URL? {
@@ -551,18 +729,9 @@ struct SettingsView: View {
 
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
         do {
-            if FileManager.default.fileExists(atPath: destURL.path) {
-                try FileManager.default.removeItem(at: destURL)
-            }
-            if let sourceURL = storeURL {
-                try FileManager.default.copyItem(at: sourceURL, to: destURL)
-                dataActionMessage = "数据库已备份到 \(destURL.lastPathComponent)。"
-            }
-            // 顺手做一次自动备份（如果用户还没启用），保证 listBackups 不空
-            if !autoBackupEnabled {
-                _ = try? AutoBackupService.backupNow(container: modelContainer)
-                backupCount = AutoBackupService.listBackups().count
-            }
+            let source = try AutoBackupService.prepare(modelContainer)
+            try SQLiteSnapshot.save(from: source, to: destURL)
+            dataActionMessage = "数据库已备份并校验：\(destURL.lastPathComponent)"
         } catch {
             dataActionMessage = "备份失败：\(error.localizedDescription)"
         }
@@ -581,24 +750,29 @@ struct SettingsView: View {
 
         guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
 
+        let confirm = NSAlert()
+        confirm.messageText = "下次启动时恢复书摘库？"
+        confirm.informativeText = "将用 \(sourceURL.lastPathComponent) 替换整个书摘库。恢复前自动保存原库副本。"
+        confirm.addButton(withTitle: "取消")
+        confirm.addButton(withTitle: "确认恢复")
+        guard confirm.runModal() == .alertSecondButtonReturn else { return }
         do {
-            SafePersistence.save(modelContext, label: "restoreDatabase")
-            if FileManager.default.fileExists(atPath: destURL.path) {
-                try FileManager.default.removeItem(at: destURL)
-            }
-            try FileManager.default.copyItem(at: sourceURL, to: destURL)
-            dataActionMessage = "数据库已恢复，请重启应用以加载数据。"
+            try modelContext.save()
+            let count = try LibraryStore.stage(sourceURL, for: destURL)
+            dataActionMessage = "已验证 \(count) 条记录，退出并重开应用即可恢复。"
         } catch {
             dataActionMessage = "恢复失败：\(error.localizedDescription)"
         }
     }
 
-    private func uploadToICloud() {
+    private func uploadToICloud(mode: ICloudSyncService.UploadMode = .manual) {
         isCloudSyncing = true
         do {
-            let summary = try ICloudSyncService.upload(books: appVM.books)
+            let summary = try ICloudSyncService.upload(books: appVM.books, mode: mode)
             cloudSnapshotDate = ICloudSyncService.latestSnapshotDate()
             cloudSyncMessage = "已上传 \(summary.notesCreated) 条笔记到 iCloud。"
+        } catch ICloudSyncService.SyncError.confirmationRequired(let revision) {
+            pendingRevision = revision
         } catch {
             cloudSyncMessage = "上传失败：\(error.localizedDescription)"
         }

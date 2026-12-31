@@ -1,10 +1,24 @@
 import AppKit
 import SwiftUI
 
+struct AIModelField: View {
+    let provider: AIProvider
+    @AppStorage private var model: String
+
+    init(provider: AIProvider) {
+        self.provider = provider
+        _model = AppStorage(wrappedValue: provider.defaultModel, provider.modelDefaultsKey)
+    }
+
+    var body: some View {
+        TextField(provider.defaultModel, text: $model)
+    }
+}
+
 struct AITextRequest: Identifiable {
     let id = UUID()
     let title: String
-    let context: String
+    let notes: [ReadingNote]
     let defaultQuestion: String
 }
 
@@ -12,14 +26,7 @@ struct AITextWorkbenchView: View {
     let request: AITextRequest
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themePalette) private var palette
-    @AppStorage("aiProvider") private var aiProviderRaw = AIProvider.openAI.rawValue
-    @AppStorage("openAIModel") private var openAIModel = AIProvider.openAI.defaultModel
-    @AppStorage("deepSeekModel") private var deepSeekModel = AIProvider.deepSeek.defaultModel
-    @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
-    @AppStorage("minimaxModel") private var minimaxModel = AIProvider.minimax.defaultModel
-    @AppStorage("aliyunModel") private var aliyunModel = AIProvider.aliyun.defaultModel
-    @AppStorage("doubaoModel") private var doubaoModel = AIProvider.doubao.defaultModel
-    @State private var provider: AIProvider = .openAI
+    @AppStorage(AIProvider.selectionKey) private var provider = AIProvider.openAI
     @State private var apiKey = ""
     @State private var question = ""
     @State private var answer = ""
@@ -47,12 +54,14 @@ struct AITextWorkbenchView: View {
             HStack(spacing: 10) {
                 SecureField(provider.keyPlaceholder, text: $apiKey)
                     .textFieldStyle(.roundedBorder)
-                TextField(provider.defaultModel, text: modelBinding)
+                AIModelField(provider: provider)
+                    .id(provider)
+                    .disabled(isAsking)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 150)
                 Button("保存 Key") { saveKey() }
                     .flatActionButton(height: 30)
-                    .disabled(cleanedAPIKey.isEmpty)
+                    .disabled(isAsking || cleanedAPIKey.isEmpty)
             }
 
             TextEditor(text: $question)
@@ -92,14 +101,10 @@ struct AITextWorkbenchView: View {
         .padding(22)
         .frame(width: 680, height: 720)
         .background(AppBackdrop())
-        .onAppear {
-            provider = AIProvider(rawValue: aiProviderRaw) ?? .openAI
-            apiKey = KeychainService.loadAPIKey(for: provider) ?? ""
-            question = request.defaultQuestion
-        }
-        .onChange(of: provider) { _, newProvider in
-            aiProviderRaw = newProvider.rawValue
-            apiKey = KeychainService.loadAPIKey(for: newProvider) ?? ""
+        .onAppear { question = request.defaultQuestion }
+        .onChange(of: provider, initial: true) { _, newProvider in
+            apiKey = newProvider.savedAPIKey
+            statusMessage = nil
         }
     }
 
@@ -140,33 +145,6 @@ struct AITextWorkbenchView: View {
         )
     }
 
-    private var currentModel: String {
-        switch provider {
-        case .openAI: return openAIModel
-        case .deepSeek: return deepSeekModel
-        case .glm: return glmModel
-        case .minimax: return minimaxModel
-        case .aliyun: return aliyunModel
-        case .doubao: return doubaoModel
-        }
-    }
-
-    private var modelBinding: Binding<String> {
-        Binding(
-            get: { currentModel },
-            set: { value in
-                switch provider {
-                case .openAI: openAIModel = value
-                case .deepSeek: deepSeekModel = value
-                case .glm: glmModel = value
-                case .minimax: minimaxModel = value
-                case .aliyun: aliyunModel = value
-                case .doubao: doubaoModel = value
-                }
-            }
-        )
-    }
-
     private func saveKey() {
         do {
             try KeychainService.saveAPIKey(cleanedAPIKey, for: provider)
@@ -177,6 +155,10 @@ struct AITextWorkbenchView: View {
     }
 
     private func ask() {
+        guard let context = try? AINoteContext.build(request.notes) else {
+            statusMessage = "没有可发送的笔记。"
+            return
+        }
         saveKey()
         isAsking = true
         answer = ""
@@ -185,13 +167,13 @@ struct AITextWorkbenchView: View {
         let input = """
         下面是阅读上下文：
 
-        \(request.context)
+        \(context)
 
         用户问题：
         \(question.trimmingCharacters(in: .whitespacesAndNewlines))
         """
 
-        let service = AIChatService(provider: provider, apiKey: cleanedAPIKey, model: currentModel)
+        let service = AIChatService(provider: provider, apiKey: cleanedAPIKey, model: provider.savedModel)
         Task {
             do {
                 for try await delta in service.askStream(input: input) {
@@ -200,6 +182,7 @@ struct AITextWorkbenchView: View {
                 statusMessage = "已完成。"
                 isAsking = false
             } catch {
+                answer = ""
                 statusMessage = error.localizedDescription
                 isAsking = false
             }

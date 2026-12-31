@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct SyncHistoryView: View {
+    @Environment(\.themePalette) private var palette
     @Query(sort: \ImportRecord.importedAt, order: .reverse) private var records: [ImportRecord]
 
     var body: some View {
@@ -19,40 +20,41 @@ struct SyncHistoryView: View {
                             Spacer()
                             Text(record.importedAt.shortString)
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.textSecondary)
                         }
                         Text(record.fileName)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
-                            metric("新增", record.notesCreated, .green)
-                            metric("重复", record.duplicatesSkipped, .orange)
-                            metric("失败", record.failedCount, record.failedCount > 0 ? .red : .secondary)
-                            metric("新书", record.booksCreated, .blue)
+                            .foregroundStyle(palette.textSecondary)
+                        HStack(spacing: 16) {
+                            metric("新增", record.notesCreated, palette.success)
+                            metric("更新", record.notesUpdated, palette.accent)
+                            metric("重复", record.duplicatesSkipped, palette.textSecondary)
+                            metric("失败", record.failedCount, record.failedCount > 0 ? palette.error : palette.textSecondary)
+                            metric("新书", record.booksCreated, palette.textSecondary)
                         }
                         if let message = record.message, !message.isEmpty {
                             Text(message)
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.textSecondary)
                                 .lineLimit(2)
                         }
                     }
                     .padding(.vertical, 6)
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
         }
+        .foregroundStyle(palette.textPrimary)
+        .background(palette.background)
     }
 
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("同步历史")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("查看每次微信读书同步和文件导入结果")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
+            Label("同步历史", systemImage: "clock.arrow.circlepath")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
         }
         .padding(.horizontal, 20)
@@ -61,11 +63,9 @@ struct SyncHistoryView: View {
 
     private func metric(_ title: String, _ value: Int, _ color: Color) -> some View {
         Text("\(title) \(value)")
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .appBadgeSurface()
+            .monospacedDigit()
     }
 }
 

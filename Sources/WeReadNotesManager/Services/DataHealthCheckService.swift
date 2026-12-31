@@ -156,7 +156,7 @@ enum DataHealthCheckService {
         // 已经在 allNotes.flatMap 过滤的标签都有人用，跳过
 
         // 8. 未分章的笔记
-        let missingChapter = allNotes.filter { ($0.chapter?.isEmpty ?? true) && !$0.isDeleted }
+        let missingChapter = allNotes.filter { ($0.chapter?.isEmpty ?? true) && !$0.isInTrash }
         if missingChapter.count > Int(Double(allNotes.count) * 0.5) && !allNotes.isEmpty {
             issues.append(HealthIssue(
                 severity: .info,

@@ -14,6 +14,7 @@ struct ImportView: View {
     @State private var syncMessage: String?
     @State private var syncProgress: WeReadSyncProgress?
     @State private var syncTask: Task<Void, Never>?
+    @State private var isDropTargeted = false
     @AppStorage("autoSyncOnLaunch") private var autoSyncOnLaunch = false
     @AppStorage("skipDuplicates") private var skipDuplicates = true
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
@@ -28,7 +29,28 @@ struct ImportView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let importResult {
+                        resultPanel(importResult)
+                        Divider()
+                    }
                     weReadSkillPanel
+
+                    Divider()
+
+                    Button {
+                        chooseFile(.general)
+                    } label: {
+                        Label("拖入 TXT、Markdown 或书页图片", systemImage: "tray.and.arrow.down")
+                            .frame(maxWidth: .infinity, minHeight: 64)
+                            .background(isDropTargeted ? palette.accentSoft : palette.surface,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isImporting)
+                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                        !isImporting && handleDrop(providers: providers)
+                    }
 
                     importMethod(
                         title: "微信读书文本备选",
@@ -53,15 +75,11 @@ struct ImportView: View {
                         buttonTitle: "识别图片",
                         kind: .ocr
                     )
-
-                    if let importResult {
-                        resultPanel(importResult)
-                    }
                 }
                 .padding(20)
             }
         }
-        .frame(minWidth: 520, minHeight: 500)
+        .background(palette.background)
         .onDisappear {
             cancelSync()
         }
@@ -69,14 +87,10 @@ struct ImportView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("导入笔记")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("选择一种来源，导入完成后会自动去重并刷新列表")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-
+            Label("导入笔记", systemImage: "square.and.arrow.down")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
 
             Button("关闭") {
@@ -94,21 +108,20 @@ struct ImportView: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.accent)
-                    .frame(width: 34, height: 34)
-                    .appOptionSurface(isSelected: true)
+                    .frame(width: 24)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("微信读书 Skill 同步")
                         .font(.system(size: 15, weight: .semibold))
                     Text("通过 API Key 直接同步你的微信读书划线和想法")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                 }
 
                 Spacer()
             }
 
-            TextField("粘贴 wrk- 开头的 API Key", text: $apiKey)
+            SecureField("粘贴 wrk- 开头的 API Key", text: $apiKey)
                 .textFieldStyle(.roundedBorder)
                 .disabled(isImporting)
 
@@ -153,22 +166,29 @@ struct ImportView: View {
             if let syncMessage {
                 Text(syncMessage)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
             }
 
             if let syncProgress {
-                ProgressView(value: syncProgress.fractionCompleted) {
-                    Text(syncProgress.title)
-                        .font(.system(size: 12))
-                } currentValueLabel: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(syncProgress.title)
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Text("\(Int(syncProgress.fractionCompleted * 100))%")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(palette.accent)
+                    }
+                    ProgressView(value: syncProgress.fractionCompleted)
+                        .tint(palette.accent)
                     Text(syncProgress.detail)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                 }
+                .padding(.top, 4)
             }
         }
-        .padding(14)
-        .glassPanel()
+        .padding(.vertical, 4)
     }
 
     private func importMethod(
@@ -182,15 +202,14 @@ struct ImportView: View {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.textSecondary)
-                .frame(width: 34, height: 34)
-                .appOptionSurface()
+                .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -199,38 +218,42 @@ struct ImportView: View {
             Button(buttonTitle) {
                 chooseFile(kind)
             }
-            .flatActionButton(height: 32)
+            .buttonStyle(TactileButtonStyle(isAccent: false, cornerRadius: 8, minHeight: 30))
             .disabled(isImporting)
         }
-        .padding(14)
-        .glassPanel()
+        .padding(.vertical, 4)
     }
 
     private func resultPanel(_ result: ImportResultSummary) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(result.failedCount > 0 ? "导入完成，有部分失败" : "导入完成", systemImage: result.failedCount > 0 ? "exclamationmark.triangle" : "checkmark.circle")
+                Label(result.failedCount > 0 ? "导入有错误" : "导入完成", systemImage: result.failedCount > 0 ? "exclamationmark.triangle" : "checkmark.circle")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(result.failedCount > 0 ? .orange : .green)
+                    .foregroundStyle(result.failedCount > 0 ? palette.warning : palette.success)
                 Spacer()
                 Button("完成") {
                     dismiss()
                 }
-                .flatActionButton(.accent, height: 30)
+                .buttonStyle(TactileButtonStyle(isAccent: true, cornerRadius: 6, minHeight: 28))
                 .keyboardShortcut(.defaultAction)
             }
 
+            Text("\(result.sourceDisplayName) · \(result.fileName)")
+                .font(.callout)
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(2)
+
+            HStack(spacing: 10) {
+                syncMetric("新增", result.notesCreated, palette.success)
+                syncMetric("更新", result.notesUpdated, palette.accent)
+                syncMetric("重复", result.duplicatesSkipped, palette.textSecondary)
+                syncMetric("跳过书籍", result.skippedLowNoteBooks.count, palette.textSecondary)
+                syncMetric("失败", result.failedCount, result.failedCount > 0 ? palette.error : palette.textSecondary)
+            }
+
             VStack(alignment: .leading, spacing: 5) {
-                Text("文件：\(result.fileName)")
-                Text("来源：\(result.sourceDisplayName)")
-                HStack(spacing: 10) {
-                    syncMetric("新增", result.notesCreated, .green)
-                    syncMetric("重复", result.duplicatesSkipped, .orange)
-                    syncMetric("屏蔽书籍", result.skippedLowNoteBooks.count, .blue)
-                    syncMetric("失败", result.failedCount, result.failedCount > 0 ? .red : .secondary)
-                }
                 Text(result.message)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
 
                 if !result.skippedLowNoteBooks.isEmpty {
                     Divider().opacity(0.35)
@@ -239,20 +262,19 @@ struct ImportView: View {
                             .font(.system(size: 12, weight: .semibold))
                         ForEach(result.skippedLowNoteBooks.prefix(6), id: \.displayName) { book in
                             Text(book.displayName)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         }
                         if result.skippedLowNoteBooks.count > 6 {
                             Text("还有 \(result.skippedLowNoteBooks.count - 6) 本未显示")
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(palette.textSecondary)
                         }
                     }
                 }
             }
             .font(.system(size: 12))
         }
-        .padding(14)
-        .glassPanel()
+        .padding(.vertical, 4)
     }
 
     private func syncMetric(_ label: String, _ value: Int, _ color: Color) -> some View {
@@ -262,11 +284,11 @@ struct ImportView: View {
                 .foregroundStyle(color)
             Text(label)
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.textSecondary)
         }
-        .frame(minWidth: 54, alignment: .leading)
-        .padding(8)
-        .appOptionSurface()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 
     private func chooseFile(_ kind: ImportKind) {
@@ -377,6 +399,7 @@ struct ImportView: View {
                     fileName: summary.fileName,
                     source: summary.source,
                     notesCreated: summary.notesCreated,
+                    notesUpdated: summary.notesUpdated,
                     duplicatesSkipped: summary.duplicatesSkipped,
                     failedCount: summary.failedCount,
                     message: summary.message,
@@ -441,6 +464,7 @@ struct ImportView: View {
                 fileName: summary.fileName,
                 source: summary.source,
                 notesCreated: summary.notesCreated,
+                notesUpdated: summary.notesUpdated,
                 duplicatesSkipped: summary.duplicatesSkipped,
                 failedCount: summary.failedCount,
                 message: summary.message,
@@ -462,14 +486,26 @@ struct ImportView: View {
         }
     }
 
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            Task { @MainActor in
+                let ext = url.pathExtension.lowercased()
+                if ["png", "jpg", "jpeg", "heic", "webp"].contains(ext) {
+                    NotificationCenter.default.post(name: .ocrCaptureRequested, object: url)
+                    dismiss()
+                } else {
+                    await handleImport(url: url)
+                }
+            }
+        }
+        return true
+    }
+
     private static func initialAPIKey() -> String {
         if let key = KeychainService.loadWeReadAPIKey() {
             return key
-        }
-        if let legacyKey = UserDefaults.standard.string(forKey: "wereadAPIKey"), !legacyKey.isEmpty {
-            try? KeychainService.saveWeReadAPIKey(legacyKey)
-            UserDefaults.standard.removeObject(forKey: "wereadAPIKey")
-            return legacyKey
         }
         return ProcessInfo.processInfo.environment["WEREAD_API_KEY"] ?? ""
     }
@@ -524,6 +560,7 @@ struct ImportResultSummary {
     let fileName: String
     let source: String
     let notesCreated: Int
+    let notesUpdated: Int
     let duplicatesSkipped: Int
     let failedCount: Int
     let message: String
@@ -533,6 +570,7 @@ struct ImportResultSummary {
         fileName: String,
         source: String,
         notesCreated: Int,
+        notesUpdated: Int = 0,
         duplicatesSkipped: Int,
         failedCount: Int,
         message: String,
@@ -541,6 +579,7 @@ struct ImportResultSummary {
         self.fileName = fileName
         self.source = source
         self.notesCreated = notesCreated
+        self.notesUpdated = notesUpdated
         self.duplicatesSkipped = duplicatesSkipped
         self.failedCount = failedCount
         self.message = message

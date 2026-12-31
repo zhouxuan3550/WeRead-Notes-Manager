@@ -7,17 +7,21 @@
 	<key>CFBundleExecutable</key>
 	<string>WeReadNotesManager</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.khazix.wereadnotesmanager</string>
+	<string>com.weread.notesmanager</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleDisplayName</key>
+	<string>树懒书摘</string>
 	<key>CFBundleName</key>
 	<string>树懒书摘</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.2</string>
+	<string>2.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>

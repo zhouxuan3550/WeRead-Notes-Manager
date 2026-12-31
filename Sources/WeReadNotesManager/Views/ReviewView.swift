@@ -1,16 +1,39 @@
+import SwiftData
 import SwiftUI
+
+struct ReviewCursor {
+    private var position = 0
+    var revealedID: UUID?
+
+    func index(count: Int) -> Int {
+        min(position, max(0, count - 1))
+    }
+
+    mutating func move(_ delta: Int, count: Int) {
+        position = min(max(0, index(count: count) + delta), max(0, count - 1))
+        revealedID = nil
+    }
+
+    mutating func didRemove(countBefore: Int) {
+        // 下一条会补到原位；移除末条时回退一位。
+        move(0, count: countBefore - 1)
+    }
+}
 
 struct ReviewView: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.modelContext) private var modelContext
-    @State private var currentIndex = 0
-    @State private var showAnswer = false
+    @Environment(\.themePalette) private var palette
+    @State private var cursor = ReviewCursor()
+    @State private var saveFailed = false
 
     var body: some View {
         let notes = appVM.dueNotes
+        let currentIndex = cursor.index(count: notes.count)
+        let current = notes[safe: currentIndex]
 
         VStack(spacing: 0) {
-            header(count: notes.count)
+            header(index: currentIndex, count: notes.count)
             Divider()
 
             if notes.isEmpty {
@@ -19,176 +42,120 @@ struct ReviewView: View {
                     systemImage: "checkmark.seal",
                     description: Text("去书架里随便翻一本，也算温故。")
                 )
-            } else if let current = notes[safe: currentIndex] {
-                VStack(spacing: 18) {
-                    // 3D 翻转闪卡
-                    FlipCardView(note: current, isFlipped: showAnswer)
-                        .padding(.horizontal, 36)
-                        .padding(.top, 28)
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.2)) { showAnswer.toggle() }
-                        }
-
-                    if !showAnswer {
+            } else if let current {
+                let showAnswer = cursor.revealedID == current.id
+                FlipCardView(note: current, isFlipped: showAnswer)
+                    .id(current.id)
+                    .onTapGesture { cursor.revealedID = showAnswer ? nil : current.id }
+                    .frame(maxWidth: 740)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 24)
+                Divider()
+                HStack(spacing: 12) {
+                    if showAnswer {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) { showAnswer = true }
+                            cursor.revealedID = nil
+                        } label: {
+                            Label("返回原文", systemImage: "arrow.uturn.backward")
+                                .labelStyle(.iconOnly)
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .help("返回原文")
+                        .keyboardShortcut(.space, modifiers: [])
+
+                        ForEach(ReviewGrade.allCases) { grade in
+                            GradeButton(grade: grade) {
+                                guard cursor.revealedID == current.id else { return }
+                                guard appVM.review(current, grade: grade, context: modelContext) else {
+                                    saveFailed = true
+                                    return
+                                }
+                                cursor.didRemove(countBefore: notes.count)
+                            }
+                        }
+                    } else {
+                        Button {
+                            cursor.revealedID = current.id
                         } label: {
                             Label("显示想法", systemImage: "eye")
-                                .padding(.horizontal, 24)
-                                .padding(.vertical, 10)
                         }
-                        .flatActionButton(.accent, height: 32)
-                        .controlSize(.large)
-                    } else {
-                        // 4 档评级按钮 - 带粒子动画
-                        HStack(spacing: 12) {
-                            gradeButton(.again, notes: notes)
-                            gradeButton(.hard, notes: notes)
-                            gradeButton(.good, notes: notes)
-                            gradeButton(.easy, notes: notes)
-                        }
-                        .controlSize(.large)
+                        .flatActionButton(.accent, height: 36)
+                        .keyboardShortcut(.space, modifiers: [])
                     }
-
-                    HStack(spacing: 20) {
-                        Button {
-                            move(-1, count: notes.count)
-                            showAnswer = false
-                        } label: {
-                            Label("上一条", systemImage: "chevron.left")
+                    Button {
+                        if SpacedRepetitionService.snooze(current, context: modelContext) {
+                            cursor.didRemove(countBefore: notes.count)
+                        } else {
+                            saveFailed = true
                         }
-                        .disabled(currentIndex == 0)
-
-                        Button {
-                            snooze(current)
-                            advance(notes: notes)
-                        } label: {
-                            Label("稍后", systemImage: "clock")
-                        }
-
-                        Button {
-                            move(1, count: notes.count)
-                            showAnswer = false
-                        } label: {
-                            Label("下一条", systemImage: "chevron.right")
-                        }
-                        .disabled(currentIndex >= notes.count - 1)
+                    } label: {
+                        Label("稍后", systemImage: "clock.arrow.circlepath")
                     }
-                    .font(.system(size: 12))
-
-                    Text("\(min(currentIndex + 1, notes.count)) / \(notes.count)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
+                    .flatActionButton(height: 36)
+                    .keyboardShortcut("s", modifiers: [])
+                    .accessibilityLabel("稍后复习")
                 }
+                .frame(height: 76)
             }
         }
-    }
-
-    private func gradeButton(_ grade: ReviewGrade, notes: [ReadingNote]) -> some View {
-        GradeButton(grade: grade) {
-            guard let note = notes[safe: currentIndex] else { return }
-            appVM.review(note, grade: grade, context: modelContext)
-            showAnswer = false
-            advance(notes: notes)
+        .tint(palette.accent)
+        .onChange(of: current?.id) {
+            cursor.move(0, count: notes.count)
+        }
+        .alert("未能保存复习进度", isPresented: $saveFailed) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("笔记仍在待复习队列中，请重试。")
         }
     }
 
-    private func gradeColor(_ grade: ReviewGrade) -> Color {
-        // 保留旧方法避免外部引用破坏，实际由 GradeButton 主题感知处理
-        switch grade {
-        case .again: return .red
-        case .hard: return .orange
-        case .good: return .green
-        case .easy: return .blue
-        }
-    }
-
-    private func previewInterval(_ grade: ReviewGrade) -> Int {
-        guard let note = appVM.dueNotes[safe: currentIndex] else { return 0 }
-        let current = SpacedRepetitionService.currentState(of: note)
-        let next = SpacedRepetitionService.nextState(after: grade, current: current)
-        return next.intervalDays
-    }
-
-    private func header(count: Int) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("沉浸复习")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("SRS 间隔重复 · 今天 due \(count) 条")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
+    private func header(index: Int, count: Int) -> some View {
+        HStack(spacing: 12) {
+            Text("今日复习")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+            Text("\(count) 条待复习")
+                .foregroundStyle(palette.textSecondary)
             Spacer()
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 14)
-    }
-
-    private func move(_ delta: Int, count: Int) {
-        currentIndex = min(max(currentIndex + delta, 0), max(count - 1, 0))
-    }
-
-    private func snooze(_ note: ReadingNote) {
-        // 把 nextReviewAt 推迟到明天
-        note.nextReviewAt = Date().addingTimeInterval(86400)
-        note.updatedAt = Date()
-    }
-
-    private func advance(notes: [ReadingNote]) {
-        if currentIndex >= notes.count - 1 {
-            currentIndex = max(notes.count - 1, 0)
-        }
-    }
-}
-
-struct ReviewFocusCard: View {
-    let note: ReadingNote
-    @Environment(AppViewModel.self) private var appVM
-
-    var body: some View {
-        Button {
-            appVM.selectedNote = note
-        } label: {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    if let book = note.book {
-                        BookCoverView(book: book, size: .medium)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(book.title)
-                                .font(.system(size: 15, weight: .semibold))
-                            Text([book.author, note.chapter].compactMap { $0 }.joined(separator: " · "))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    if note.isFavorite {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                    }
+            if count > 0 {
+                Button {
+                    cursor.move(-1, count: count)
+                } label: {
+                    Label("上一条笔记", systemImage: "chevron.left")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 28, height: 28)
                 }
+                .disabled(index == 0)
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .help("上一条笔记")
 
-                Text(note.highlight)
-                    .font(.system(size: 24, weight: .medium))
-                    .lineSpacing(7)
-                    .multilineTextAlignment(.leading)
+                Text("\(index + 1) / \(count)")
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
 
-                if let userNote = note.userNote, !userNote.isEmpty {
-                    Divider()
-                    Text(userNote)
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(5)
+                Button {
+                    cursor.move(1, count: count)
+                } label: {
+                    Label("下一条笔记", systemImage: "chevron.right")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 28, height: 28)
                 }
+                .disabled(index == count - 1)
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .help("下一条笔记")
             }
-            .padding(28)
-            .frame(maxWidth: 760, minHeight: 390, alignment: .topLeading)
-            .glassPanel()
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, 24)
+        .frame(height: 60)
+        .overlay(alignment: .bottom) {
+            if count > 0 {
+                ProgressView(value: Double(index + 1), total: Double(count))
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("当前笔记位置")
+            }
+        }
     }
 }
 

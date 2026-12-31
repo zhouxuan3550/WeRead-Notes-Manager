@@ -6,7 +6,14 @@ import SwiftData
 final class AppViewModel {
     // MARK: - Observable State
 
-    var selectedSidebarItem: SidebarItem? = .dashboard
+    var selectedSidebarItem: SidebarItem? = .dashboard {
+        didSet {
+            guard oldValue != selectedSidebarItem else { return }
+            if oldValue != .dashboard || selectedSidebarItem != .allNotes { searchText = "" }
+            if selectedSidebarItem != .allNotes { searchThoughtsOnly = false }
+        }
+    }
+    var searchThoughtsOnly = false
     var selectedBook: Book?
     var selectedNote: ReadingNote?
     var searchText: String = ""
@@ -22,7 +29,6 @@ final class AppViewModel {
     // - 输入变化 → key 变化 → 自动失效
     // - 相同 key → 直接返回缓存（O(1)）
 
-    @ObservationIgnored
     private var booksVersion: Int = 0
 
     @ObservationIgnored
@@ -68,14 +74,14 @@ final class AppViewModel {
     var allNotes: [ReadingNote] {
         notesCache.get(booksVersion) {
             Perf.measure("allNotes") {
-                books.flatMap { $0.notes }.filter { !$0.isDeleted }
+                books.flatMap { $0.notes }.filter { !$0.isInTrash }
             }
         }
     }
 
     /// 软删除的笔记（用于回收站视图）。
     var trashedNotes: [ReadingNote] {
-        books.flatMap { $0.notes }.filter { $0.isDeleted }
+        books.flatMap { $0.notes }.filter { $0.isInTrash }
             .sorted { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
     }
 
@@ -115,8 +121,8 @@ final class AppViewModel {
                 case .randomNotes:
                     base = Array(allNotes.shuffled().prefix(10))
                 case .books:
-                    base = selectedBook?.notes ?? allNotes
-                case .dashboard, .mindMap, .readingReport, .syncHistory, .settings,
+                    base = selectedBook?.activeNotes ?? allNotes
+                case .dashboard, .readingReport, .syncHistory, .settings,
                      .tags, .topicClusters, .knowledgeGraph, .writingCards,
                      .askAI, .writingAssistant, .trash, .none:
                     base = []
@@ -200,7 +206,7 @@ final class AppViewModel {
     private func applyLowNoteBookFilter(_ books: [Book], isEnabled: Bool, minNotesPerBook: Int) -> [Book] {
         guard isEnabled, minNotesPerBook > 1 else { return books }
         return books.filter { book in
-            book.notes.lazy.filter { !$0.isDeleted }.count >= minNotesPerBook
+            (book.lastImportedAt == nil && book.notes.isEmpty) || book.notes.lazy.filter { !$0.isInTrash }.count >= minNotesPerBook
         }
     }
 
@@ -261,21 +267,28 @@ final class AppViewModel {
     // MARK: - Mutations
 
     func markReviewed(_ note: ReadingNote) {
-        note.isReviewed = true
-        note.reviewCount += 1
-        note.lastReviewedAt = Date()
-        note.updatedAt = Date()
-        // 复习相关字段改变 → 推荐排序需重算
-        booksVersion &+= 1
+        guard let context = note.modelContext else { return }
+        batchMarkReviewed([note], context: context)
     }
 
     /// 用 SRS 评级处理一条笔记（Feature 5）。
-    func review(_ note: ReadingNote, grade: ReviewGrade, context: ModelContext) {
+    @discardableResult
+    func review(_ note: ReadingNote, grade: ReviewGrade, context: ModelContext) -> Bool {
+        guard note.modelContext === context, !note.isInTrash else { return false }
+        let previous = (note.reviewCount, note.lastReviewedAt, note.isReviewed, note.updatedAt)
         let current = SpacedRepetitionService.currentState(of: note)
         let next = SpacedRepetitionService.nextState(after: grade, current: current)
         SpacedRepetitionService.apply(next, to: note, grade: grade)
-        SafePersistence.save(context, label: "review:srs")
+        guard SafePersistence.save(context, label: "review:srs") else {
+            (note.reviewCount, note.lastReviewedAt, note.isReviewed, note.updatedAt) = previous
+            note.easeFactor = current.easeFactor
+            note.intervalDays = current.intervalDays
+            note.repetitions = current.repetitions
+            note.nextReviewAt = current.nextReviewAt
+            return false
+        }
         booksVersion &+= 1
+        return true
     }
 
     /// 当前 due 的笔记（nextReviewAt 为空或 <= 现在）。
@@ -319,7 +332,9 @@ final class AppViewModel {
         note.isDeleted = true
         note.deletedAt = Date()
         note.updatedAt = Date()
-        SafePersistence.save(context, label: "deleteNote:soft")
+        if SafePersistence.save(context, label: "deleteNote:soft") {
+            removeFromSearch([note.id])
+        }
         invalidateNotesCaches()
         if selectedNote?.id == note.id { selectedNote = nil }
     }
@@ -341,7 +356,9 @@ final class AppViewModel {
         note.isDeleted = false
         note.deletedAt = nil
         note.updatedAt = Date()
-        SafePersistence.save(context, label: "restoreNote")
+        if SafePersistence.save(context, label: "restoreNote") {
+            Task { @MainActor in await SpotlightService.index(note: note) }
+        }
         booksVersion &+= 1
     }
 
@@ -349,7 +366,7 @@ final class AppViewModel {
     func purgeExpiredNotes(retentionDays: Int = 30, context: ModelContext) {
         let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86400)
         var descriptor = FetchDescriptor<ReadingNote>(
-            predicate: #Predicate { $0.isDeleted && $0.deletedAt != nil }
+            predicate: #Predicate { $0.deletedAt != nil }
         )
         descriptor.sortBy = [SortDescriptor(\.deletedAt)]
         let candidates = SafePersistence.fetch(context, descriptor, label: "purgeExpiredNotes")
@@ -369,7 +386,10 @@ final class AppViewModel {
     func deleteBook(_ book: Book, context: ModelContext) {
         for note in book.notes { context.delete(note) }
         context.delete(book)
-        SafePersistence.save(context, label: "deleteBook")
+        guard SafePersistence.save(context, label: "deleteBook") else {
+            context.rollback()
+            return
+        }
         booksVersion &+= 1
         if selectedBook?.id == book.id {
             selectedBook = nil
@@ -383,9 +403,19 @@ final class AppViewModel {
         for note in notes {
             note.isDeleted = true
             note.deletedAt = Date()
+            note.updatedAt = Date()
         }
-        SafePersistence.save(context, label: "batchDelete")
+        if SafePersistence.save(context, label: "batchDelete") {
+            removeFromSearch(notes.map(\.id))
+        }
+        if selectedNote?.isInTrash == true { selectedNote = nil }
         invalidateNotesCaches()
+    }
+
+    private func removeFromSearch(_ ids: [UUID]) {
+        Task { @MainActor in
+            for id in ids { await SpotlightService.remove(noteID: id) }
+        }
     }
 
     func batchToggleFavorite(_ notes: [ReadingNote], context: ModelContext, favorite: Bool) {
@@ -397,15 +427,30 @@ final class AppViewModel {
         invalidateNotesCaches()
     }
 
-    func batchMarkReviewed(_ notes: [ReadingNote], context: ModelContext) {
-        for note in notes {
-            note.isReviewed = true
-            note.reviewCount += 1
-            note.lastReviewedAt = Date()
-            note.updatedAt = Date()
+    @discardableResult
+    func batchMarkReviewed(_ notes: [ReadingNote], context: ModelContext) -> Bool {
+        var undo: [() -> Void] = []
+        for note in notes where note.modelContext === context && !note.isInTrash {
+            let state = SpacedRepetitionService.currentState(of: note)
+            guard state.isDue || !note.isReviewed else { continue }
+            let previous = (note.reviewCount, note.lastReviewedAt, note.isReviewed, note.updatedAt)
+            undo.append {
+                (note.reviewCount, note.lastReviewedAt, note.isReviewed, note.updatedAt) = previous
+                note.easeFactor = state.easeFactor
+                note.intervalDays = state.intervalDays
+                note.repetitions = state.repetitions
+                note.nextReviewAt = state.nextReviewAt
+            }
+            let next = state.isDue ? SpacedRepetitionService.nextState(after: .good, current: state) : state
+            SpacedRepetitionService.apply(next, to: note, grade: .good)
         }
-        SafePersistence.save(context, label: "batchReviewed")
+        guard !undo.isEmpty else { return true }
+        guard SafePersistence.save(context, label: "batchReviewed") else {
+            for restore in undo.reversed() { restore() }
+            return false
+        }
         invalidateAllCaches()
+        return true
     }
 
     func batchAddTag(_ tag: Tag, to notes: [ReadingNote], context: ModelContext) {
@@ -533,14 +578,16 @@ final class AppViewModel {
 
     func seedIfEmpty(context: ModelContext) {
         let descriptor = FetchDescriptor<Book>()
-        let count = SafePersistence.fetchCount(context, descriptor, label: "seedIfEmpty")
-        guard count == 0 else { return }
+        guard (try? context.fetchCount(descriptor)) == 0,
+              !UserDefaults.standard.bool(forKey: "libraryDidSeed") else { return }
 
         let samples = SampleData.createSampleBooks()
         for book in samples {
             context.insert(book)
         }
-        SafePersistence.save(context, label: "seedIfEmpty")
+        if SafePersistence.save(context, label: "seedIfEmpty") {
+            UserDefaults.standard.set(true, forKey: "libraryDidSeed")
+        }
         booksVersion &+= 1
     }
 
@@ -573,8 +620,8 @@ final class AppViewModel {
         var unreviewedCount = 0
 
         for book in books {
-            noteCount += book.notes.count
-            for note in book.notes {
+            for note in book.notes where !note.isInTrash {
+                noteCount += 1
                 if note.userNote?.isEmpty == false {
                     thoughtCount += 1
                 }

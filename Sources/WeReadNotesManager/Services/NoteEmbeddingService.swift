@@ -62,7 +62,7 @@ struct NoteRetriever {
     let embeddingService: NoteEmbeddingService
 
     init(notes: [ReadingNote], embeddingService: NoteEmbeddingService = .shared) {
-        self.notes = notes.filter { !$0.isDeleted }
+        self.notes = notes.filter { !$0.isInTrash }
         self.embeddingService = embeddingService
     }
 

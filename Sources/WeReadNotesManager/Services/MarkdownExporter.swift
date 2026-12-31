@@ -2,7 +2,7 @@ import Foundation
 
 struct MarkdownExporter {
     func exportNotes(_ notes: [ReadingNote], bookTitle: String? = nil) -> String {
-        let grouped = Dictionary(grouping: notes) { $0.book?.title ?? "未知书籍" }
+        let grouped = groupByBook(notes)
         var output = ""
 
         for (title, bookNotes) in grouped.sorted(by: { ($0.key).localizedStandardCompare($1.key) == .orderedAscending }) {
@@ -40,12 +40,15 @@ struct MarkdownExporter {
     }
 
     func exportAllBooks(_ books: [Book]) -> String {
-        let allNotes = books.flatMap { $0.notes }
-        return exportNotes(allNotes)
+        exportNotes(books.flatMap(\.notes))
+    }
+
+    private func groupByBook(_ notes: [ReadingNote]) -> [String: [ReadingNote]] {
+        Dictionary(grouping: notes.lazy.filter { !$0.isInTrash }) { $0.book?.title ?? "未知书籍" }
     }
 
     func exportObsidianNotes(_ notes: [ReadingNote]) -> String {
-        let grouped = Dictionary(grouping: notes) { $0.book?.title ?? "未知书籍" }
+        let grouped = groupByBook(notes)
         var output = ""
 
         for (title, bookNotes) in grouped.sorted(by: { ($0.key).localizedStandardCompare($1.key) == .orderedAscending }) {

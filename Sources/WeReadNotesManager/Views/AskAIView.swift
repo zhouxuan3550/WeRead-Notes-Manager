@@ -5,14 +5,7 @@ struct AskAIView: View {
     let note: ReadingNote
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themePalette) private var palette
-    @AppStorage("aiProvider") private var aiProviderRaw = AIProvider.openAI.rawValue
-    @AppStorage("openAIModel") private var openAIModel = AIProvider.openAI.defaultModel
-    @AppStorage("deepSeekModel") private var deepSeekModel = AIProvider.deepSeek.defaultModel
-    @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
-    @AppStorage("minimaxModel") private var minimaxModel = AIProvider.minimax.defaultModel
-    @AppStorage("aliyunModel") private var aliyunModel = AIProvider.aliyun.defaultModel
-    @AppStorage("doubaoModel") private var doubaoModel = AIProvider.doubao.defaultModel
-    @State private var provider: AIProvider = .openAI
+    @AppStorage(AIProvider.selectionKey) private var provider = AIProvider.openAI
     @State private var apiKey = ""
     @State private var question = "解释这条书摘的核心意思，并给我 3 个可以继续思考的问题。"
     @State private var answer = ""
@@ -38,13 +31,8 @@ struct AskAIView: View {
         .padding(22)
         .frame(width: 620, height: 680)
         .background(AppBackdrop())
-        .onAppear {
-            provider = AIProvider(rawValue: aiProviderRaw) ?? .openAI
-            apiKey = KeychainService.loadAPIKey(for: provider) ?? ""
-        }
-        .onChange(of: provider) { _, newProvider in
-            aiProviderRaw = newProvider.rawValue
-            apiKey = KeychainService.loadAPIKey(for: newProvider) ?? ""
+        .onChange(of: provider, initial: true) { _, newProvider in
+            apiKey = newProvider.savedAPIKey
             statusMessage = nil
         }
     }
@@ -112,7 +100,9 @@ struct AskAIView: View {
                 Text("模型")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField(provider.defaultModel, text: modelBinding)
+                AIModelField(provider: provider)
+                    .id(provider)
+                    .disabled(isAsking)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 160)
 
@@ -241,55 +231,30 @@ struct AskAIView: View {
     }
 
     private func askAI() {
+        guard !note.isInTrash else {
+            statusMessage = "笔记已删除，无法提问。"
+            return
+        }
         saveAPIKey()
         isAsking = true
         statusMessage = "正在向 AI 提问..."
         answer = ""
 
-        let service = AIChatService(
-            provider: provider,
-            apiKey: cleanedAPIKey,
-            model: currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        let service = AIChatService(provider: provider, apiKey: cleanedAPIKey, model: provider.savedModel)
+        let input = prompt
         Task {
             do {
-                for try await delta in service.askStream(input: prompt) {
+                for try await delta in service.askStream(input: input) {
                     answer += delta
                 }
                 statusMessage = "已完成。"
                 isAsking = false
             } catch {
+                answer = ""
                 statusMessage = error.localizedDescription
                 isAsking = false
             }
         }
-    }
-
-    private var currentModel: String {
-        switch provider {
-        case .openAI: return openAIModel
-        case .deepSeek: return deepSeekModel
-        case .glm: return glmModel
-        case .minimax: return minimaxModel
-        case .aliyun: return aliyunModel
-        case .doubao: return doubaoModel
-        }
-    }
-
-    private var modelBinding: Binding<String> {
-        Binding(
-            get: { currentModel },
-            set: { value in
-                switch provider {
-                case .openAI: openAIModel = value
-                case .deepSeek: deepSeekModel = value
-                case .glm: glmModel = value
-                case .minimax: minimaxModel = value
-                case .aliyun: aliyunModel = value
-                case .doubao: doubaoModel = value
-                }
-            }
-        )
     }
 
     private var prompt: String {

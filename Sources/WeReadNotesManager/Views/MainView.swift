@@ -11,6 +11,7 @@ struct MainView: View {
     @State private var autoSyncTask: Task<Void, Never>?
     @State private var syncError: String?
     @AppStorage("iCloudSnapshotSyncEnabled") private var iCloudSnapshotSyncEnabled = false
+    @AppStorage("autoBackupEnabled") private var autoBackupEnabled = true
     @AppStorage("skipDuplicates") private var skipDuplicates = true
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
     @AppStorage("minNotesPerImportedBook") private var minNotesPerImportedBook = 5
@@ -20,29 +21,33 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 240)
+                .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 260)
         } detail: {
             WorkbenchPanel {
                 mainContent
             }
         }
-        .background(AmbientBackground(showGlows: false, showNoise: false, showDots: false))
+        .background(ThemeStore.shared.palette.background)
+        .tint(ThemeStore.shared.palette.accent)
         .globalErrorBanner()
         .environment(appVM)
         .sheet(isPresented: $showImport) {
             ImportView()
-                .frame(width: 560, height: 560)
+                .frame(width: 600, height: 620)
                 .environment(appVM)
         }
         .sheet(isPresented: $showExport) {
             ExportView()
-                .frame(width: 400, height: 320)
+                .frame(width: 520, height: 520)
                 .environment(appVM)
         }
         .sheet(isPresented: $showOCR) {
             OCRCaptureView()
                 .environment(appVM)
                 .environment(\.modelContext, modelContext)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openReviewQueue)) { _ in
+            navigate(.todayReview)
         }
         .onReceive(NotificationCenter.default.publisher(for: .ocrCaptureRequested)) { _ in
             showOCR = true
@@ -58,12 +63,17 @@ struct MainView: View {
         } message: {
             Text(syncError ?? "")
         }
+        .task(id: autoBackupEnabled) {
+            guard autoBackupEnabled else { return }
+            while !Task.isCancelled {
+                await AutoBackupService.runIfNeeded(container: modelContainer)
+                do { try await Task.sleep(for: .seconds(900)) } catch { return }
+            }
+        }
         .onAppear {
             appVM.seedIfEmpty(context: modelContext)
             appVM.refreshBooks(context: modelContext)
             appVM.purgeExpiredNotes(context: modelContext)
-            AutoBackupService.purgeExpired()
-            AutoBackupService.runIfNeeded(container: modelContainer)
             BackgroundSyncService.shared.install(container: modelContainer, context: modelContext)
             uploadICloudSnapshotIfNeeded()
 
@@ -94,22 +104,28 @@ struct MainView: View {
             Button("") { showExport = true }
                 .keyboardShortcut("e", modifiers: .command)
                 .hidden()
-            Button("") { appVM.selectedSidebarItem = .allNotes }
+            Button("") { navigate(.allNotes) }
                 .keyboardShortcut("f", modifiers: .command)
                 .hidden()
-            Button("") { appVM.selectedSidebarItem = .todayReview }
+            Button("") { navigate(.todayReview) }
                 .keyboardShortcut("r", modifiers: .command)
                 .hidden()
-            Button("") { appVM.selectedSidebarItem = .dashboard }
+            Button("") { navigate(.dashboard) }
                 .keyboardShortcut("1", modifiers: .command)
                 .hidden()
-            Button("") { appVM.selectedSidebarItem = .books }
+            Button("") { navigate(.books) }
                 .keyboardShortcut("2", modifiers: .command)
                 .hidden()
-            Button("") { appVM.selectedSidebarItem = .settings }
+            Button("") { navigate(.settings) }
                 .keyboardShortcut(",", modifiers: .command)
                 .hidden()
         }
+    }
+
+    private func navigate(_ item: SidebarItem) {
+        appVM.selectedNote = nil
+        appVM.selectedBook = nil
+        appVM.selectedSidebarItem = item
     }
 
     @ViewBuilder
@@ -148,8 +164,6 @@ struct MainView: View {
             ReviewView()
         case .randomNotes:
             RandomNoteView()
-        case .mindMap:
-            MindMapView()
         case .readingReport:
             ReadingReportView()
         case .allNotes:
@@ -200,7 +214,7 @@ struct MainView: View {
     private func uploadICloudSnapshotIfNeeded() {
         guard iCloudSnapshotSyncEnabled, !appVM.allNotes.isEmpty else { return }
         do {
-            _ = try ICloudSyncService.upload(books: appVM.books)
+            _ = try ICloudSyncService.upload(books: appVM.books, mode: .automatic)
         } catch {
             appVM.syncState.lastError = "iCloud 上传失败：\(error.localizedDescription)"
         }

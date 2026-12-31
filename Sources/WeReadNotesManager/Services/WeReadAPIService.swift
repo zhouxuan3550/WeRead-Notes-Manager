@@ -176,7 +176,7 @@ private extension WeReadAPIService {
     func fetchNotes(for book: NotebookBook) async throws -> [ImportedNote] {
         async let bookmarkNotes = fetchBookmarkNotes(for: book)
         async let reviewNotes = fetchReviewNotes(for: book)
-        return try await merge(bookmarkNotes: bookmarkNotes, reviewNotes: reviewNotes, book: book)
+        return try await merge(bookmarkNotes: bookmarkNotes, reviewNotes: reviewNotes)
     }
 
     func fetchBookmarkNotes(for book: NotebookBook) async throws -> [ImportedNote] {
@@ -336,7 +336,10 @@ private extension WeReadAPIService {
         )
     }
 
-    func merge(bookmarkNotes: [ImportedNote], reviewNotes: [ImportedNote], book: NotebookBook) -> [ImportedNote] {
+}
+
+extension WeReadAPIService {
+    func merge(bookmarkNotes: [ImportedNote], reviewNotes: [ImportedNote]) -> [ImportedNote] {
         var notes = bookmarkNotes
         var indexByRange: [String: Int] = [:]
 
@@ -374,7 +377,7 @@ private extension WeReadAPIService {
                 location: bookmark.location,
                 createdAt: bookmark.createdAt ?? review.createdAt,
                 source: bookmark.source,
-                sourceID: "merged:\(book.bookId):\(location)",
+                sourceID: bookmark.sourceID,
                 sourceURL: bookmark.sourceURL ?? review.sourceURL,
                 noteKind: "highlight_thought"
             )
@@ -383,6 +386,9 @@ private extension WeReadAPIService {
         return notes
     }
 
+}
+
+private extension WeReadAPIService {
     func deepLink(bookId: String, chapterUid: String?, range: String?) -> String {
         guard let chapterUid, let range,
               let separator = range.firstIndex(of: "-") else {

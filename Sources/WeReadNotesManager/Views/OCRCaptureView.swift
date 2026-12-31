@@ -105,6 +105,7 @@ struct OCRCaptureView: View {
     @State private var bookID: UUID?
     @State private var chapter: String = ""
     @State private var statusMessage: String?
+    @State private var isDropTargeted: Bool = false
 
     @Environment(\.themePalette) private var palette
 
@@ -146,31 +147,34 @@ struct OCRCaptureView: View {
     // MARK: - 导入提示
 
     private var importPrompt: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "doc.text.viewfinder")
-                .font(.system(size: 56))
-                .foregroundStyle(palette.textTertiary)
-            Text("选择或粘贴一张书页图片")
-                .font(.title3)
-                .foregroundStyle(palette.textPrimary)
-            Text("系统会用 Vision 识别文字，启发式切分划线和想法")
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
+        VStack(spacing: 20) {
+            BreathingDropZoneView(
+                isTargeted: isDropTargeted,
+                title: "拖入书页照片或截图",
+                subtitle: "Vision 自动识别文字，启发式切分划线与想法",
+                tags: [("PNG", .orange), ("JPG", .purple), ("HEIC", .blue), ("WEBP", .green)]
+            ) {
+                pickFromFile()
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleDrop(providers: providers)
+            }
+            .padding(.horizontal, 36)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Button {
                     pickFromFile()
                 } label: {
                     Label("选择文件", systemImage: "photo.on.rectangle.angled")
                 }
-                .flatActionButton(.accent, height: 32)
+                .buttonStyle(TactileButtonStyle(isAccent: true, cornerRadius: 8, minHeight: 32))
 
                 Button {
                     pasteFromClipboard()
                 } label: {
                     Label("粘贴图片", systemImage: "doc.on.clipboard")
                 }
-                .flatActionButton(height: 32)
+                .buttonStyle(TactileButtonStyle(isAccent: false, cornerRadius: 8, minHeight: 32))
             }
 
             if let statusMessage {
@@ -194,11 +198,20 @@ struct OCRCaptureView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             if isProcessing {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("识别中...")
-                        .font(.caption)
+                VStack(spacing: 6) {
+                    MechanicalProgressBar(
+                        progress: 0.68,
+                        totalSegments: 18,
+                        accentColor: palette.accent,
+                        isAnimated: true,
+                        showNotches: true
+                    )
+                    .frame(width: 180)
+                    Text("Vision 引擎正在切分识别...")
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
                 }
+                .padding(.vertical, 6)
             }
         }
         .padding(14)
@@ -257,19 +270,31 @@ struct OCRCaptureView: View {
             Button {
                 importSelected()
             } label: {
-                HStack {
+                HStack(spacing: 6) {
                     Image(systemName: "tray.and.arrow.down.fill")
                     Text("导入选中 (\(selectedIDs.count)) 条")
+                        .fontWeight(.semibold)
                 }
                 .frame(maxWidth: .infinity)
             }
-            .flatActionButton(.accent, height: 32)
+            .buttonStyle(TactileButtonStyle(isAccent: true, cornerRadius: 8, minHeight: 34))
             .disabled(selectedIDs.isEmpty || bookID == nil)
         }
         .padding(14)
     }
 
     // MARK: - 动作
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            Task { @MainActor in
+                self.loadImage(from: url)
+            }
+        }
+        return true
+    }
 
     private func pickFromFile() {
         let panel = NSOpenPanel()

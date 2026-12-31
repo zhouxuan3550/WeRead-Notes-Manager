@@ -220,7 +220,7 @@ struct AutoTagView: View {
         case .favorites:
             notes = appVM.allNotes.filter { $0.isFavorite }
         }
-        return notes.filter { !$0.isDeleted }
+        return notes.filter { !$0.isInTrash }
     }
 
     private func toggle(_ name: String) {
@@ -243,11 +243,8 @@ struct AutoTagView: View {
     }
 
     private func generate() async {
-        guard let apiKey = currentAPIKey, !apiKey.isEmpty else {
-            errorMessage = "请先在设置中配置 AI API Key"
-            return
-        }
-        guard !targetInputs.isEmpty else {
+        let inputs = targetInputs
+        guard !inputs.isEmpty else {
             errorMessage = "所选范围内没有笔记"
             return
         }
@@ -257,9 +254,9 @@ struct AutoTagView: View {
         proposals = []
         selectedProposals.removeAll()
 
-        let runner = makeRunner(apiKey: apiKey)
         do {
-            proposals = try await runner.run(AutoTagTask(), input: targetInputs)
+            let runner = try AITaskRunner(context: modelContext)
+            proposals = try await runner.run(AutoTagTask(), input: inputs)
             selectedProposals = Set(proposals.filter { $0.confidence >= 0.7 }.map { $0.name })
             isGenerating = false
         } catch {
@@ -286,26 +283,4 @@ struct AutoTagView: View {
         selectedProposals.removeAll()
     }
 
-    private var currentAPIKey: String? {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        return KeychainService.loadAPIKey(for: provider)
-    }
-
-    private var currentModel: String {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        switch provider {
-        case .openAI: return UserDefaults.standard.string(forKey: "openAIModel") ?? provider.defaultModel
-        case .deepSeek: return UserDefaults.standard.string(forKey: "deepSeekModel") ?? provider.defaultModel
-        case .glm: return UserDefaults.standard.string(forKey: "glmModel") ?? provider.defaultModel
-        case .minimax, .aliyun, .doubao: return provider.savedModel
-        }
-    }
-
-    private func makeRunner(apiKey: String) -> AITaskRunner {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        let service = AIChatService(provider: provider, apiKey: apiKey, model: currentModel)
-        let cache = AIResultCache(context: modelContext)
-        let quota = AIQuotaTracker()
-        return AITaskRunner(service: service, cache: cache, quota: quota)
-    }
 }

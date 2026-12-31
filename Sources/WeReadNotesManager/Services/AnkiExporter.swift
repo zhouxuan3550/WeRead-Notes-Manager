@@ -4,7 +4,8 @@ import Foundation
 /// 支持导出为 Anki 可导入的 CSV 格式
 enum AnkiExporter {
     /// 导出单条笔记为 Anki 卡片
-    static func export(note: ReadingNote) -> AnkiCard {
+    static func export(note: ReadingNote) -> AnkiCard? {
+        guard !note.isInTrash else { return nil }
         let front = buildFront(note)
         let back = buildBack(note)
         let tags = buildTags(note)
@@ -19,7 +20,7 @@ enum AnkiExporter {
     
     /// 批量导出笔记为 Anki CSV
     static func exportToCSV(notes: [ReadingNote]) -> String {
-        let cards = notes.map { export(note: $0) }
+        let cards = notes.compactMap { export(note: $0) }
         var lines = ["#separator:Tab", "#html:true"]
         
         for card in cards {

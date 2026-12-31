@@ -312,7 +312,7 @@ struct BackupRestoreView: View {
                 try AutoBackupService.restore(from: url, container: modelContainer)
                 await MainActor.run {
                     appVM.refreshBooks(context: modelContext)
-                    statusMessage = "✅ 恢复成功，请重新打开 App"
+                    statusMessage = "✅ 已验证备份，重新启动后恢复"
                 }
             } catch {
                 await MainActor.run {
@@ -384,16 +384,8 @@ extension AutoBackupService {
     }
 
     static func restore(from url: URL, container: ModelContainer) throws {
-        let fm = FileManager.default
-        // 先备份当前
-        _ = try? backupNow(container: container)
-        // 找到当前数据库位置
-        let storeURL = container.configurations.first?.url
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("default.store")
-        if fm.fileExists(atPath: storeURL.path) {
-            try fm.removeItem(at: storeURL)
-        }
-        try fm.copyItem(at: url, to: storeURL)
+        guard let store = container.configurations.first?.url else { throw StoreError.invalid }
+        _ = try LibraryStore.stage(url, for: store)
     }
 }
 
@@ -407,7 +399,7 @@ enum BackupPackage {
 
         // 复制数据库
         if let storeURL = container.configurations.first?.url {
-            try fm.copyItem(at: storeURL, to: tempDir.appendingPathComponent("store.sqlite"))
+            try SQLiteSnapshot.save(from: storeURL, to: tempDir.appendingPathComponent("store.sqlite"))
         }
 
         // 复制附件
@@ -462,24 +454,19 @@ enum BackupPackage {
         if let err = coordError { throw err }
         if let unzipError { throw unzipError }
 
-        // 复制数据库
+        defer { try? fm.removeItem(at: extractDir) }
         let storeSource = extractDir.appendingPathComponent("store.sqlite")
-        if fm.fileExists(atPath: storeSource.path) {
-            if let storeDest = container.configurations.first?.url {
-                _ = try? AutoBackupService.backupNow(container: container)
-                try fm.copyItemReplacingExisting(at: storeSource, to: storeDest)
+        guard fm.fileExists(atPath: storeSource.path) else { throw StoreError.invalid }
+        // 附件按文件合并，绝不先清空本地目录。
+        let attachments = extractDir.appendingPathComponent("attachments")
+        if fm.fileExists(atPath: attachments.path) {
+            for file in try fm.contentsOfDirectory(at: attachments, includingPropertiesForKeys: [.isRegularFileKey])
+            where try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+                let target = ImageAttachmentService.attachmentsDirectory.appendingPathComponent(file.lastPathComponent)
+                if !fm.fileExists(atPath: target.path) { try fm.copyItem(at: file, to: target) }
             }
         }
-
-        // 复制附件
-        let attachSource = extractDir.appendingPathComponent("attachments")
-        if fm.fileExists(atPath: attachSource.path) {
-            let attachDest = ImageAttachmentService.attachmentsDirectory
-            try? fm.removeItem(at: attachDest)
-            try fm.copyItem(at: attachSource, to: attachDest)
-        }
-
-        try? fm.removeItem(at: extractDir)
+        try AutoBackupService.restore(from: storeSource, container: container)
     }
 }
 

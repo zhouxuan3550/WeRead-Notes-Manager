@@ -56,6 +56,7 @@ enum AppThemeID: String, CaseIterable, Identifiable, Codable {
 
 struct ThemePalette: Equatable {
     static let brandBlue = Color(red: 0.29, green: 0.62, blue: 0.85) // #4A9FD8
+    var actionFill: Color { Color(red: 0.105, green: 0.403, blue: 0.636) }
     /// 主背景（最底层）
     let background: Color
     /// 次级背景（卡片）
@@ -102,8 +103,8 @@ struct ThemePalette: Equatable {
         surface: Color(red: 0.10, green: 0.11, blue: 0.14),
         surfaceElevated: Color(red: 0.14, green: 0.16, blue: 0.20),
         textPrimary: Color.white.opacity(0.92),
-        textSecondary: Color.white.opacity(0.60),
-        textTertiary: Color.white.opacity(0.38),
+        textSecondary: Color.white.opacity(0.72),
+        textTertiary: Color.white.opacity(0.56),
         accent: ThemePalette.brandBlue,
         accentSoft: ThemePalette.brandBlue.opacity(0.16),
         success: Color(red: 0.34, green: 0.78, blue: 0.56),
@@ -134,8 +135,8 @@ struct ThemePalette: Equatable {
         surfaceElevated: Color(red: 1.0, green: 0.99, blue: 0.96),
         textPrimary: Color(red: 0.18, green: 0.13, blue: 0.08),
         textSecondary: Color(red: 0.36, green: 0.28, blue: 0.18),
-        textTertiary: Color(red: 0.52, green: 0.44, blue: 0.32),
-        accent: ThemePalette.brandBlue,
+        textTertiary: Color(red: 0.43, green: 0.36, blue: 0.28),
+        accent: Color(red: 0.09, green: 0.38, blue: 0.60),
         accentSoft: ThemePalette.brandBlue.opacity(0.14),
         success: Color(red: 0.30, green: 0.55, blue: 0.30),
         warning: Color(red: 0.82, green: 0.50, blue: 0.18),
@@ -164,8 +165,8 @@ struct ThemePalette: Equatable {
         surface: Color(red: 0.14, green: 0.14, blue: 0.14),
         surfaceElevated: Color(red: 0.18, green: 0.18, blue: 0.18),
         textPrimary: Color.white.opacity(0.92),
-        textSecondary: Color.white.opacity(0.55),
-        textTertiary: Color.white.opacity(0.35),
+        textSecondary: Color.white.opacity(0.72),
+        textTertiary: Color.white.opacity(0.56),
         accent: ThemePalette.brandBlue,
         accentSoft: ThemePalette.brandBlue.opacity(0.16),
         success: Color(red: 0.70, green: 0.78, blue: 0.70),
@@ -196,7 +197,7 @@ struct ThemePalette: Equatable {
         surfaceElevated: Color(red: 0.12, green: 0.18, blue: 0.16),
         textPrimary: Color(red: 0.92, green: 0.96, blue: 0.94),
         textSecondary: Color(red: 0.62, green: 0.72, blue: 0.66),
-        textTertiary: Color(red: 0.38, green: 0.48, blue: 0.42),
+        textTertiary: Color(red: 0.55, green: 0.66, blue: 0.59),
         accent: ThemePalette.brandBlue,
         accentSoft: ThemePalette.brandBlue.opacity(0.15),
         success: Color(red: 0.56, green: 0.88, blue: 0.66),
@@ -285,7 +286,6 @@ extension View {
 
 struct ThemeSwitcher: View {
     @Bindable var store: ThemeStore
-    @State private var hoveredTheme: AppThemeID?
 
     var body: some View {
         @Environment(\.themePalette) var palette
@@ -295,11 +295,7 @@ struct ThemeSwitcher: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                if let preview = hoveredTheme {
-                    ThemePreviewPane(theme: preview)
-                        .frame(width: 240, height: 140)
-                        .transition(.opacity.combined(with: .scale))
-                }
+
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
@@ -308,11 +304,7 @@ struct ThemeSwitcher: View {
                         theme: theme,
                         isSelected: store.current == theme,
                         action: { store.current = theme },
-                        onHover: { hovering in
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                                hoveredTheme = hovering ? theme : nil
-                            }
-                        }
+                        onHover: { _ in }
                     )
                 }
             }

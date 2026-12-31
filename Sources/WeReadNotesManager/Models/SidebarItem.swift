@@ -5,7 +5,6 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
     case allNotes
     case todayReview
     case randomNotes
-    case mindMap
     case readingReport
     case favorites
     case unreviewed
@@ -24,19 +23,18 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .dashboard: return "首页"
-        case .allNotes: return "搜索"
-        case .todayReview: return "复习"
+        case .dashboard: return "今日温故"
+        case .allNotes: return "全局搜索"
+        case .todayReview: return "沉浸复习"
         case .randomNotes: return "随机笔记"
-        case .mindMap: return "思维导图"
         case .readingReport: return "阅读报告"
-        case .favorites: return "收藏"
+        case .favorites: return "我的收藏"
         case .unreviewed: return "未复习"
-        case .books: return "书籍"
+        case .books: return "我的书架"
         case .tags: return "标签"
         case .topicClusters: return "主题聚类"
         case .knowledgeGraph: return "知识图谱"
-        case .writingCards: return "素材卡"
+        case .writingCards: return "写作素材"
         case .askAI: return "AI 工作台"
         case .writingAssistant: return "AI 写作"
         case .trash: return "回收站"
@@ -51,7 +49,6 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
         case .allNotes: return "magnifyingglass"
         case .todayReview: return "rectangle.stack"
         case .randomNotes: return "shuffle"
-        case .mindMap: return "brain.head.profile"
         case .readingReport: return "doc.text.magnifyingglass"
         case .favorites: return "star"
         case .unreviewed: return "eye.slash"
@@ -59,7 +56,7 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
         case .tags: return "tag"
         case .topicClusters: return "circle.grid.2x2"
         case .knowledgeGraph: return "network"
-        case .writingCards: return "rectangle.stack"
+        case .writingCards: return "text.badge.plus"
         case .askAI: return "sparkles"
         case .writingAssistant: return "wand.and.stars"
         case .trash: return "trash"

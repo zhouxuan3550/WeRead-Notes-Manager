@@ -3,6 +3,14 @@ import CoreSpotlight
 import SwiftData
 import UniformTypeIdentifiers
 
+protocol NoteSearchIndex {
+    func indexSearchableItems(_ items: [CSSearchableItem]) async throws
+    func deleteSearchableItems(withDomainIdentifiers domains: [String]) async throws
+    func deleteSearchableItems(withIdentifiers ids: [String]) async throws
+}
+
+extension CSSearchableIndex: NoteSearchIndex {}
+
 // MARK: - Spotlight 索引服务
 //
 // 把笔记同步到系统 Spotlight，让用户在 macOS 顶部搜索
@@ -18,21 +26,14 @@ enum SpotlightService {
 
     /// 索引所有笔记。
     @MainActor
-    static func indexAll(books: [Book]) async {
-        let items = books.flatMap { book -> [CSSearchableItem] in
-            book.notes.filter { !$0.isDeleted }.map { note in
-                makeItem(for: note, in: book)
-            }
-        }
-
-        guard !items.isEmpty else {
-            // 清空索引
-            try? await CSSearchableIndex.default().deleteAllSearchableItems()
-            return
-        }
-
+    static func indexAll(books: [Book], index: NoteSearchIndex = CSSearchableIndex.default()) async {
         do {
-            try await CSSearchableIndex.default().indexSearchableItems(items)
+            // 覆写不会移除旧条目。只清理笔记域，再按最新状态重建。
+            try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+            let items = books.flatMap { book in
+                book.activeNotes.map { makeItem(for: $0, in: book) }
+            }
+            if !items.isEmpty { try await index.indexSearchableItems(items) }
         } catch {
             AppLog.error("Spotlight 索引失败", error: error, category: .general)
         }
@@ -40,23 +41,29 @@ enum SpotlightService {
 
     /// 索引单条笔记。
     @MainActor
-    static func index(note: ReadingNote) async {
-        guard !note.isDeleted, let book = note.book else { return }
+    static func index(note: ReadingNote, index: NoteSearchIndex = CSSearchableIndex.default()) async {
+        guard !note.isInTrash, let book = note.book else {
+            await remove(noteID: note.id, index: index)
+            return
+        }
         let item = makeItem(for: note, in: book)
-        try? await CSSearchableIndex.default().indexSearchableItems([item])
+        try? await index.indexSearchableItems([item])
     }
 
     /// 移除单条笔记的索引。
     @MainActor
-    static func remove(noteID: UUID) async {
-        try? await CSSearchableIndex.default()
-            .deleteSearchableItems(withIdentifiers: ["wrm-note-\(noteID.uuidString)"])
+    static func remove(noteID: UUID, index: NoteSearchIndex = CSSearchableIndex.default()) async {
+        do {
+            try await index.deleteSearchableItems(withIdentifiers: ["wrm-note-\(noteID.uuidString)"])
+        } catch {
+            AppLog.error("Spotlight 移除失败", error: error, category: .general)
+        }
     }
 
     /// 全量清空。
     @MainActor
     static func clearAll() async {
-        try? await CSSearchableIndex.default().deleteAllSearchableItems()
+        await indexAll(books: [])
     }
 
     // MARK: - 构造

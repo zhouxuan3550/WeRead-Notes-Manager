@@ -42,6 +42,10 @@ struct NoteListView: View {
                     ForEach(notes) { note in
                         NoteRow(note: note)
                             .tag(note.id)
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(TapGesture().onEnded {
+                                if !isMultiSelectMode { appVM.selectedNote = note }
+                            })
                             .contextMenu {
                                 Button(note.isFavorite ? "取消收藏" : "收藏") {
                                     appVM.toggleFavorite(note)

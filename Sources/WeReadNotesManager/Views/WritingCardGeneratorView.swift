@@ -138,20 +138,13 @@ struct WritingCardGeneratorView: View {
     }
 
     private func generate() async {
-        guard let apiKey = currentAPIKey, !apiKey.isEmpty else {
-            errorMessage = "请先在设置中配置 AI API Key"
+        guard !note.isInTrash else {
+            errorMessage = "笔记已删除，无法生成素材卡。"
             return
         }
-
         isGenerating = true
         errorMessage = nil
         statusMessage = nil
-
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        let service = AIChatService(provider: provider, apiKey: apiKey, model: currentModel)
-        let cache = AIResultCache(context: modelContext)
-        let quota = AIQuotaTracker()
-        let runner = AITaskRunner(service: service, cache: cache, quota: quota)
 
         let input = WritingCardInput(
             noteID: note.id,
@@ -162,6 +155,7 @@ struct WritingCardGeneratorView: View {
         )
 
         do {
+            let runner = try AITaskRunner(context: modelContext)
             output = try await runner.run(WritingCardTask(), input: input)
             isGenerating = false
         } catch {
@@ -187,18 +181,4 @@ struct WritingCardGeneratorView: View {
         statusMessage = "已保存到素材卡库"
     }
 
-    private var currentAPIKey: String? {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        return KeychainService.loadAPIKey(for: provider)
-    }
-
-    private var currentModel: String {
-        let provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openAI
-        switch provider {
-        case .openAI: return UserDefaults.standard.string(forKey: "openAIModel") ?? provider.defaultModel
-        case .deepSeek: return UserDefaults.standard.string(forKey: "deepSeekModel") ?? provider.defaultModel
-        case .glm: return UserDefaults.standard.string(forKey: "glmModel") ?? provider.defaultModel
-        case .minimax, .aliyun, .doubao: return provider.savedModel
-        }
-    }
 }

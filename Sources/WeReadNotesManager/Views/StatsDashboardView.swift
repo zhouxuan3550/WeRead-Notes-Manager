@@ -147,7 +147,7 @@ struct StatsDashboardView: View {
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(palette.textPrimary)
                                     .lineLimit(1)
-                                Text("\(book.notes.count) 条 · \(book.notes.filter(\.isFavorite).count) 收藏")
+                                Text("\(book.activeNotes.count) 条 · \(book.activeNotes.filter(\.isFavorite).count) 收藏")
                                     .font(.system(size: 10))
                                     .foregroundStyle(palette.textSecondary)
                             }
@@ -169,7 +169,7 @@ struct StatsDashboardView: View {
         let today = calendar.startOfDay(for: Date())
         var byDay: [Date: Int] = [:]
 
-        for note in appVM.allNotes where !note.isDeleted {
+        for note in appVM.allNotes where !note.isInTrash {
             let date = note.createdAt ?? note.importedAt
             let day = calendar.startOfDay(for: date)
             byDay[day, default: 0] += 1
@@ -186,7 +186,7 @@ struct StatsDashboardView: View {
     private var heatmapData: [DateComponents: Int] {
         let calendar = Calendar.current
         var result: [DateComponents: Int] = [:]
-        for note in appVM.allNotes where !note.isDeleted {
+        for note in appVM.allNotes where !note.isInTrash {
             let date = note.createdAt ?? note.importedAt
             let key = calendar.dateComponents([.year, .month, .day], from: date)
             result[key, default: 0] += 1

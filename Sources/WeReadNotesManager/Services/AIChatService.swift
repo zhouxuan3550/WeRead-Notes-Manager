@@ -71,10 +71,37 @@ enum AIProvider: String, CaseIterable, Identifiable {
         }
     }
 
-    var savedModel: String {
-        let value = UserDefaults.standard.string(forKey: modelDefaultsKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    static let selectionKey = "aiProvider"
+
+    static var selected: AIProvider {
+        UserDefaults.standard.string(forKey: selectionKey).flatMap(AIProvider.init(rawValue:)) ?? .openAI
+    }
+
+    var savedModel: String { model(in: .standard) }
+
+    func model(in defaults: UserDefaults) -> String {
+        let value = defaults.string(forKey: modelDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty ? defaultModel : value
+    }
+
+    var savedAPIKey: String {
+        KeychainService.loadAPIKey(for: self)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+}
+
+enum AINoteContext {
+    static func build(_ notes: [ReadingNote]) throws -> String {
+        let parts = notes.compactMap { note -> String? in
+            guard !note.isInTrash else { return nil }
+            let chapter = note.chapter.map { " · \($0)" } ?? ""
+            var text = "【\(note.book?.title ?? "未知")\(chapter)】\n\(note.highlight)"
+            if let thought = note.userNote, !thought.isEmpty {
+                text += "\n我的想法：\(thought)"
+            }
+            return text
+        }
+        guard !parts.isEmpty else { throw AIChatServiceError.requestFailed("没有可发送的笔记。") }
+        return parts.joined(separator: "\n\n")
     }
 }
 
@@ -82,6 +109,20 @@ struct AIChatService {
     let provider: AIProvider
     let apiKey: String
     let model: String
+
+    static func configured(
+        defaults: UserDefaults = .standard,
+        loadKey: (AIProvider) -> String? = { $0.savedAPIKey }
+    ) throws -> Self {
+        let raw = defaults.string(forKey: AIProvider.selectionKey) ?? AIProvider.openAI.rawValue
+        guard let provider = AIProvider(rawValue: raw) else {
+            throw AIChatServiceError.requestFailed("请在设置中重新选择 AI 供应商。")
+        }
+        guard let key = loadKey(provider)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            throw AIChatServiceError.requestFailed("请先在设置中配置 \(provider.label) API Key。")
+        }
+        return Self(provider: provider, apiKey: key, model: provider.model(in: defaults))
+    }
 
     /// 兼容旧调用方：把流式结果聚合成一个完整字符串返回。
     @available(*, deprecated, message: "Use askStream for incremental rendering")
@@ -148,10 +189,13 @@ struct AIChatService {
                         throw AIChatServiceError.invalidURL
                     }
 
+                    let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !key.isEmpty else { throw AITaskError.noAPIKey }
+                    let model = self.model.trimmingCharacters(in: .whitespacesAndNewlines)
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
                     request.timeoutInterval = 75
-                    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.httpBody = try JSONSerialization.data(withJSONObject: [
                         "model": model.isEmpty ? provider.defaultModel : model,
@@ -172,35 +216,21 @@ struct AIChatService {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     if let httpResponse = response as? HTTPURLResponse, !(200..<300).contains(httpResponse.statusCode) {
                         var errorData = Data()
-                        for try await byte in bytes { errorData.append(byte) }
+                        for try await byte in bytes.prefix(16_384) { errorData.append(byte) }
                         let message = AIChatResponseParser.errorMessage(from: errorData) ?? "请求失败，状态码 \(httpResponse.statusCode)。"
                         throw AIChatServiceError.requestFailed(message)
                     }
 
-                    var pending = ""
+                    var parser = AIChatResponseParser()
                     for try await line in bytes.lines {
-                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty { continue }
-                        if trimmed == "data: [DONE]" { break }
-                        if trimmed.hasPrefix("data:") {
-                            let json = String(trimmed.dropFirst("data:".count)).trimmingCharacters(in: .whitespaces)
-                            if let delta = AIChatResponseParser.streamDelta(from: Data(json.utf8)) {
-                                if !delta.isEmpty {
-                                    continuation.yield(delta)
-                                }
-                            }
-                        }
-                        pending = trimmed
+                        try Task.checkCancellation()
+                        if let delta = try parser.consume(line) { continuation.yield(delta) }
+                        if parser.done { break }
                     }
-                    if pending.isEmpty {
-                        // 服务端没有以 [DONE] 收尾，但也没流过任何内容 → 抛空响应
-                        throw AIChatServiceError.emptyResponse
-                    }
+                    try Task.checkCancellation()
+                    try parser.validateCompletion()
                     continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish(throwing: CancellationError())
                 } catch {
-                    AppLog.error("AI 流式调用失败", error: error, category: .ai)
                     continuation.finish(throwing: error)
                 }
             }
@@ -212,58 +242,76 @@ struct AIChatService {
     }
 }
 
-private enum AIChatResponseParser {
-    /// 解析一次性的 chat 响应。
-    static func outputText(from data: Data) -> String? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let first = choices.first else {
+struct AIChatResponseParser {
+    private(set) var done = false
+    private var stopped = false
+    private var hasText = false
+    private var errorEvent = false
+
+    mutating func consume(_ line: String) throws -> String? {
+        let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty || line.hasPrefix(":") || line.hasPrefix("id:") || line.hasPrefix("retry:") { return nil }
+        if line.hasPrefix("event:") {
+            errorEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces) == "error"
             return nil
         }
 
-        if let message = first["message"] as? [String: Any],
-           let content = message["content"] as? String {
-            return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = line.hasPrefix("data:") ? line.dropFirst(5).trimmingCharacters(in: .whitespaces) : line
+        if payload.isEmpty { return nil }
+        let data = Data(payload.utf8)
+        if errorEvent {
+            throw AIChatServiceError.requestFailed(Self.errorMessage(from: data) ?? "AI 服务返回错误。")
         }
-        if let text = first["text"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if payload == "[DONE]" {
+            done = true
+            return nil
         }
-        return nil
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AIChatServiceError.invalidResponse
+        }
+        if let message = Self.errorMessage(from: json) {
+            throw AIChatServiceError.requestFailed(message)
+        }
+        guard let choices = json["choices"] as? [[String: Any]] else {
+            if json["usage"] != nil { return nil }
+            throw AIChatServiceError.invalidResponse
+        }
+        guard let first = choices.first else { return nil }
+        if let reason = first["finish_reason"] as? String, !reason.isEmpty {
+            guard reason == "stop" else { throw AIChatServiceError.incompleteResponse }
+            stopped = true
+        }
+
+        let delta = first["delta"] as? [String: Any]
+        let message = first["message"] as? [String: Any]
+        let content = delta?["content"] ?? delta?["text"] ?? message?["content"] ?? first["text"]
+        guard let content, !(content is NSNull) else { return nil }
+        guard let text = content as? String else { throw AIChatServiceError.invalidResponse }
+        guard !text.isEmpty else { return nil }
+        if !hasText { hasText = text.contains { !$0.isWhitespace } }
+        return text
     }
 
-    /// 解析流式 SSE chunk 的 delta 字段。
-    ///
-    /// 兼容三种结构：
-    /// 1. OpenAI / DeepSeek: `choices[0].delta.content`
-    /// 2. GLM: `choices[0].delta.content` 或 `choices[0].text`
-    /// 3. 旧版: `choices[0].message.content`
-    static func streamDelta(from data: Data) -> String? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let first = choices.first else {
-            return nil
-        }
-
-        if let delta = first["delta"] as? [String: Any] {
-            if let content = delta["content"] as? String { return content }
-            if let content = delta["text"] as? String { return content }
-        }
-        if let message = first["message"] as? [String: Any] {
-            if let content = message["content"] as? String { return content }
-        }
-        if let text = first["text"] as? String { return text }
-        return ""
+    func validateCompletion() throws {
+        guard !errorEvent else { throw AIChatServiceError.invalidResponse }
+        guard hasText else { throw AIChatServiceError.emptyResponse }
+        // 部分兼容接口只返回 finish_reason，不再发送 [DONE]。
+        guard done || stopped else { throw AIChatServiceError.incompleteResponse }
     }
 
     static func errorMessage(from data: Data) -> String? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return String(data: data, encoding: .utf8)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return errorMessage(from: json)
+    }
+
+    private static func errorMessage(from json: [String: Any]) -> String? {
+        if let error = json["error"], !(error is NSNull) {
+            return (error as? [String: Any])?["message"] as? String ?? error as? String ?? "AI 服务返回错误。"
         }
-        if let error = json["error"] as? [String: Any],
-           let message = error["message"] as? String {
-            return message
+        if let base = json["base_resp"] as? [String: Any], let code = base["status_code"] as? Int, code != 0 {
+            return base["status_msg"] as? String ?? "AI 服务返回错误（\(code)）。"
         }
-        if let message = json["message"] as? String {
+        if let message = json["message"] as? String, json["choices"] == nil || json["code"] != nil {
             return message
         }
         return nil
@@ -274,6 +322,8 @@ enum AIChatServiceError: LocalizedError {
     case invalidURL
     case requestFailed(String)
     case emptyResponse
+    case invalidResponse
+    case incompleteResponse
 
     var errorDescription: String? {
         switch self {
@@ -281,6 +331,10 @@ enum AIChatServiceError: LocalizedError {
             return "AI 接口地址无效。"
         case .requestFailed(let message):
             return message
+        case .invalidResponse:
+            return "AI 返回的数据格式异常，请重试。"
+        case .incompleteResponse:
+            return "AI 回答被截断，请减少发送内容或重试。"
         case .emptyResponse:
             return "AI 没有返回可显示的内容。"
         }

@@ -7,7 +7,9 @@ struct ExportView: View {
     @Environment(\.themePalette) private var palette
 
     @State private var exportScope: ExportScope = .all
-    @State private var exportFormat: ExportFormat = .pdf
+    @State private var exportFormat: ExportFormat = ExportFormat.allCases.first {
+        $0.title == UserDefaults.standard.string(forKey: "defaultExportFormat")
+    } ?? .markdown
     @State private var template: NoteTemplate = .readingReport
     @State private var exportPackage = ExportPackage(data: Data(), contentType: .data, filename: "weread-notes")
     @State private var isExporting = false
@@ -24,17 +26,74 @@ struct ExportView: View {
     """
 
     var body: some View {
-        HStack(spacing: 0) {
-            controlPanel
-                .frame(width: 300)
+        VStack(alignment: .leading, spacing: 14) {
+            Label("导出笔记", systemImage: "square.and.arrow.up")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
 
-            Divider()
+            HStack(spacing: 16) {
+                Picker("范围", selection: $exportScope) {
+                    ForEach(availableScopes) { scope in
+                        Label(scope.title, systemImage: scope.systemImage).tag(scope)
+                    }
+                }
+                .help(exportScope.subtitle)
 
-            previewPanel
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Picker("格式", selection: $exportFormat) {
+                    ForEach(ExportFormat.allCases) { format in
+                        Label(format.title, systemImage: format.systemImage).tag(format)
+                    }
+                }
+            }
+            .pickerStyle(.menu)
+
+            Picker("模板", selection: $template) {
+                ForEach(NoteTemplate.allCases) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .help(template.subtitle)
+
+            if template == .custom {
+                customTemplateEditor
+            }
+
+            HStack {
+                Label(previewTitle, systemImage: "doc.text.magnifyingglass")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .help(previewTitle)
+                Spacer()
+                Text("\(notesToExport.count) 条笔记 · \(bookCount) 本书")
+                    .font(.callout)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize()
+            }
+
+            ScrollView {
+                Text(previewText)
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+            .frame(maxHeight: .infinity)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityLabel("内容预览")
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("导出 \(exportFormat.title)", action: prepareExport)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(notesToExport.isEmpty)
+            }
         }
-        .frame(minWidth: 780, minHeight: 560)
-        .background(AppBackdrop())
+        .padding(20)
+        .background(palette.background)
         .fileExporter(
             isPresented: $isExporting,
             document: BinaryExportDocument(data: exportPackage.data, type: exportPackage.contentType),
@@ -61,199 +120,21 @@ struct ExportView: View {
         }
     }
 
-    private var controlPanel: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("导出中心")
-                        .font(.system(size: 24, weight: .bold))
-                    Text("选择范围、格式和模板")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                }
-                .buttonStyle(.plain)
-            }
-
-            sectionBlock("范围") {
-                VStack(spacing: 8) {
-                    ForEach(availableScopes) { scope in
-                        optionRow(
-                            title: scope.title,
-                            subtitle: scope.subtitle,
-                            icon: scope.systemImage,
-                            isSelected: exportScope == scope
-                        ) {
-                            exportScope = scope
-                        }
-                    }
-                }
-            }
-
-            sectionBlock("格式") {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(ExportFormat.allCases) { format in
-                        formatButton(format)
-                    }
-                }
-            }
-
-            sectionBlock("模板") {
-                VStack(spacing: 8) {
-                    ForEach(NoteTemplate.allCases) { item in
-                        optionRow(
-                            title: item.title,
-                            subtitle: item.subtitle,
-                            icon: item == .custom ? "slider.horizontal.3" : "doc.text.magnifyingglass",
-                            isSelected: template == item
-                        ) {
-                            template = item
-                        }
-                    }
-                }
-            }
-
-            Spacer()
-
-            Button {
-                prepareExport()
-            } label: {
-                Label("导出 \(exportFormat.title)", systemImage: "square.and.arrow.up")
-                    .frame(maxWidth: .infinity)
-            }
-            .flatActionButton(.accent, height: 32)
-            .controlSize(.large)
-            .disabled(notesToExport.isEmpty)
-        }
-        .padding(22)
-    }
-
-    private var previewPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(previewTitle)
-                        .font(.system(size: 22, weight: .bold))
-                    Text("\(notesToExport.count) 条笔记 · \(bookCount) 本书 · \(exportFormat.title)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Label(template.title, systemImage: "wand.and.stars")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .appBadgeSurface(isActive: true)
-            }
-
-            if template == .custom {
-                customTemplateEditor
-            } else {
-                previewCard
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(24)
-    }
-
     private var customTemplateEditor: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("自定义模板")
-                .font(.system(size: 15, weight: .semibold))
+        VStack(alignment: .leading, spacing: 6) {
             TextEditor(text: $customTemplate)
-                .font(.system(size: 13, design: .monospaced))
+                .font(palette.monoFont)
                 .scrollContentBackground(.hidden)
-                .padding(12)
-                .appFieldSurface()
-                .frame(minHeight: 180)
+                .padding(6)
+                .frame(height: 98)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("自定义模板")
 
-            Text("可用占位符：{{book}} {{author}} {{chapter}} {{quote}} {{thought}} {{location}} {{date}} {{favorite}} {{reviewCount}}")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-
-            previewCard
-        }
-    }
-
-    private var previewCard: some View {
-        ScrollView {
-            Text(previewText)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-                .padding(18)
-        }
-        .appFieldSurface()
-    }
-
-    private func formatButton(_ format: ExportFormat) -> some View {
-        Button {
-            exportFormat = format
-        } label: {
-            VStack(spacing: 6) {
-                Image(systemName: format.systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(format.title)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity, minHeight: 58)
-            .foregroundStyle(exportFormat == format ? palette.textPrimary : palette.textSecondary)
-            .appOptionSurface(isSelected: exportFormat == format)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func optionRow(
-        title: String,
-        subtitle: String,
-        icon: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .frame(width: 24)
-                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(palette.accent)
-                }
-            }
-            .padding(9)
-            .appOptionSurface(isSelected: isSelected)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func sectionBlock<Content: View>(
-        _ title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
+            Text("占位符：{{book}} {{author}} {{chapter}} {{quote}} {{thought}} {{location}} {{date}} {{favorite}} {{reviewCount}}")
+                .font(.caption)
                 .foregroundStyle(palette.textSecondary)
-            content()
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
-        .glassPanel(cornerRadius: DesignSystem.CornerRadius.sm)
     }
 
     private func prepareExport() {
@@ -283,13 +164,13 @@ struct ExportView: View {
     private var notesToExport: [ReadingNote] {
         switch exportScope {
         case .favorites:
-            return appVM.allNotes.filter { $0.isFavorite }
+            return appVM.allNotes.filter { !$0.isInTrash && $0.isFavorite }
         case .unreviewed:
-            return appVM.allNotes.filter { !$0.isReviewed }
+            return appVM.allNotes.filter { !$0.isInTrash && !$0.isReviewed }
         case .currentBook:
-            return appVM.selectedBook?.notes ?? []
+            return appVM.selectedBook?.activeNotes ?? []
         case .all:
-            return appVM.allNotes
+            return appVM.allNotes.filter { !$0.isInTrash }
         }
     }
 

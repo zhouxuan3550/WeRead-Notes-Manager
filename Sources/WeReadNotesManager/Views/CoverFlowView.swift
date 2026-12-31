@@ -130,7 +130,7 @@ struct CoverFlowView: View {
                 }
                 Text("·")
                     .foregroundStyle(palette.textTertiary)
-                Text("\(book.notes.count) 条笔记")
+                Text("\(book.activeNotes.count) 条笔记")
                     .foregroundStyle(palette.textSecondary)
             }
             .font(.system(size: 12))

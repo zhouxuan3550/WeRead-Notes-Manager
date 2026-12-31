@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import SwiftData
 
 // MARK: - 错误
 
@@ -64,6 +65,10 @@ final class AITaskRunner {
     private let cache: AIResultCache
     private let quota: AIQuotaTracker
 
+    convenience init(context: ModelContext) throws {
+        try self.init(service: AIChatService.configured(), cache: AIResultCache(context: context), quota: AIQuotaTracker())
+    }
+
     init(service: AIChatService, cache: AIResultCache, quota: AIQuotaTracker) {
         self.service = service
         self.cache = cache
@@ -72,7 +77,7 @@ final class AITaskRunner {
 
     /// 执行任务。优先读缓存；未命中则调用 AI，并写入缓存。
     func run<T: AITask>(_ task: T, input: T.Input) async throws -> T.Output {
-        let key = task.cacheKey(for: input)
+        let key = "\(service.provider.rawValue):\(service.model):\(task.cacheKey(for: input))"
 
         if task.shouldCache, let cached = cache.load(taskID: task.taskID, key: key) {
             if let output = try? task.parse(cached) {
@@ -90,6 +95,7 @@ final class AITaskRunner {
             raw += chunk
         }
 
+        try Task.checkCancellation()
         let output = try task.parse(raw)
 
         if task.shouldCache {

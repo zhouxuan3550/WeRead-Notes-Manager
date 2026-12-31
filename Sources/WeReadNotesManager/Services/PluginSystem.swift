@@ -208,8 +208,8 @@ enum PluginRenderer {
         var output = plugin.template
         output = output.replacingOccurrences(of: "{{date}}", with: dateString)
         output = output.replacingOccurrences(of: "{{books.length}}", with: "\(1)")
-        output = output.replacingOccurrences(of: "{{books.notes.length}}", with: "\(book.notes.count)")
-        output = output.replacingOccurrences(of: "{{books.thoughts.length}}", with: "\(book.notes.filter { ($0.userNote?.isEmpty == false) }.count)")
+        output = output.replacingOccurrences(of: "{{books.notes.length}}", with: "\(book.activeNotes.count)")
+        output = output.replacingOccurrences(of: "{{books.thoughts.length}}", with: "\(book.activeNotes.filter { ($0.userNote?.isEmpty == false) }.count)")
         output = output.replacingOccurrences(of: "{{notes}}", with: renderedNotes.joined(separator: "\n\n"))
 
         return output
@@ -304,7 +304,7 @@ struct PluginEditorView: View {
                     // 预览
                     sectionTitle("预览")
                     if let firstBook = sampleBook {
-                        let preview = PluginRenderer.render(plugin: plugin, book: firstBook, notes: Array(firstBook.notes.prefix(3)))
+                        let preview = PluginRenderer.render(plugin: plugin, book: firstBook, notes: Array(firstBook.activeNotes.prefix(3)))
                         ScrollView(.horizontal) {
                             Text(preview)
                                 .font(.system(size: 11, design: .monospaced))

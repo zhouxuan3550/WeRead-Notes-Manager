@@ -71,7 +71,7 @@ struct DueNotesCountIntent: AppIntent {
             return 0
         }
         let descriptor = FetchDescriptor<ReadingNote>(
-            predicate: #Predicate { !$0.isDeleted }
+            predicate: #Predicate { !$0.isDeleted && $0.deletedAt == nil }
         )
         let now = Date()
         let notes = (try? context.fetch(descriptor)) ?? []
@@ -102,7 +102,7 @@ struct RandomNoteIntent: AppIntent {
             return nil
         }
         var descriptor = FetchDescriptor<ReadingNote>(
-            predicate: #Predicate { !$0.isDeleted }
+            predicate: #Predicate { !$0.isDeleted && $0.deletedAt == nil }
         )
         descriptor.fetchLimit = 50
         let notes = (try? context.fetch(descriptor)) ?? []

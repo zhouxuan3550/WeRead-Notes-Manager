@@ -152,14 +152,15 @@ struct ExportDocumentBuilder {
     }
 
     private func renderMarkdown() -> String {
+        let active = sortedNotes
         if format == .obsidian {
-            return MarkdownExporter().exportObsidianNotes(sortedNotes)
+            return MarkdownExporter().exportObsidianNotes(active)
         }
 
-        let grouped = Dictionary(grouping: sortedNotes) { $0.book?.title ?? "未知书籍" }
+        let grouped = Dictionary(grouping: active) { $0.book?.title ?? "未知书籍" }
         var output = "# 书摘导出\n\n"
         output += "导出时间：\(Date().shortString)\n"
-        output += "笔记数量：\(sortedNotes.count)\n\n"
+        output += "笔记数量：\(active.count)\n\n"
 
         for (title, bookNotes) in grouped.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
             output += "# 《\(title)》\n\n"
@@ -223,7 +224,7 @@ struct ExportDocumentBuilder {
     }
 
     private var sortedNotes: [ReadingNote] {
-        notes.filter { !$0.isDeleted }.sorted {
+        notes.filter { !$0.isInTrash }.sorted {
             let left = "\($0.book?.title ?? "")|\($0.chapter ?? "")|\($0.location ?? "")|\($0.createdAt ?? $0.importedAt)"
             let right = "\($1.book?.title ?? "")|\($1.chapter ?? "")|\($1.location ?? "")|\($1.createdAt ?? $1.importedAt)"
             return left.localizedStandardCompare(right) == .orderedAscending

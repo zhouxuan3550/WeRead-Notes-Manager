@@ -66,7 +66,13 @@ enum KeychainService {
         if let value = loadFromKeychain(account: account, useDataProtection: true) {
             return value
         }
-        return UserDefaults.standard.string(forKey: fallbackKey(account))
+        let defaults = UserDefaults.standard
+        let legacy = defaults.string(forKey: fallbackKey(account))
+            ?? (account == wereadAccount ? defaults.string(forKey: wereadAccount) : nil)
+        guard let legacy, !legacy.isEmpty else { return nil }
+        // 旧版明文仅在钥匙串写入成功后移除，失败时保留迁移机会。
+        try? save(legacy, account: account)
+        return legacy
     }
 
     private static func loadFromKeychain(account: String, useDataProtection: Bool) -> String? {
@@ -88,14 +94,16 @@ enum KeychainService {
     private static func save(_ value: String, account: String) throws {
         do {
             try saveToKeychain(value, account: account, useDataProtection: false)
-            UserDefaults.standard.removeObject(forKey: fallbackKey(account))
         } catch {
-            do {
-                try saveToKeychain(value, account: account, useDataProtection: true)
-                UserDefaults.standard.removeObject(forKey: fallbackKey(account))
-            } catch {
-                UserDefaults.standard.set(value, forKey: fallbackKey(account))
-            }
+            try saveToKeychain(value, account: account, useDataProtection: true)
+        }
+        clearLegacy(account)
+    }
+
+    private static func clearLegacy(_ account: String) {
+        UserDefaults.standard.removeObject(forKey: fallbackKey(account))
+        if account == wereadAccount {
+            UserDefaults.standard.removeObject(forKey: wereadAccount)
         }
     }
 
@@ -125,7 +133,7 @@ enum KeychainService {
     }
 
     private static func delete(account: String) throws {
-        UserDefaults.standard.removeObject(forKey: fallbackKey(account))
+        clearLegacy(account)
 
         var firstError: OSStatus?
         for useDataProtection in [false, true] {

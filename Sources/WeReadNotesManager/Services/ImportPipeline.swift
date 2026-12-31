@@ -50,10 +50,6 @@ enum ImportPipeline {
 @ModelActor
 actor NoteImportActor {
     /// 把解析结果落库，返回普通值快照。
-    ///
-    /// - Parameters:
-    ///   - skipDuplicates: 是否按 `sourceHash` 跳过重复
-    ///   - onProgress: 进度回调（actor 内部，可以从 sync 方法转译）
     func persist(
         _ result: ImportResult,
         fileName: String,
@@ -62,8 +58,29 @@ actor NoteImportActor {
         skipDuplicates: Bool = true,
         minNotesPerBook: Int = 0
     ) throws -> PersistedImportSummary {
+        let (record, skipped) = try ImportWriter(modelContext: modelContext).persist(
+            result, fileName: fileName, fileType: fileType, sourceName: sourceName,
+            skipDuplicates: skipDuplicates, minNotesPerBook: minNotesPerBook
+        )
+        return PersistedImportSummary(record).withSkippedLowNoteBooks(skipped)
+    }
+}
+
+struct ImportWriter {
+    let modelContext: ModelContext
+
+    func persist(
+        _ result: ImportResult,
+        fileName: String,
+        fileType: String,
+        sourceName: String,
+        skipDuplicates: Bool,
+        minNotesPerBook: Int
+    ) throws -> (ImportRecord, [SkippedImportBook]) {
         var booksCreated = 0
         var notesCreated = 0
+        var notesUpdated = 0
+        var conflicts = 0
         var duplicatesSkipped = 0
         let failedCount = result.failures.count
         let bookNoteCounts = Self.bookNoteCounts(for: result.notes)
@@ -80,8 +97,15 @@ actor NoteImportActor {
             ? Self.skippedLowNoteBooks(from: result.notes, counts: bookNoteCounts, minNotesPerBook: minNotesPerBook)
             : []
 
-        var existingHashes = getExistingHashes()
-        var bookCache = buildBookCache()
+        var index = NoteIndex()
+        if skipDuplicates {
+            for note in try modelContext.fetch(FetchDescriptor<ReadingNote>()) {
+                index.insert(note)
+            }
+        }
+        var previous: [String: Data]?
+        var digests: [String: Data] = [:]
+        var bookCache = try buildBookCache()
 
         // 先把 result.books 里独立的书插入并入缓存
         for importedBook in result.books {
@@ -117,11 +141,27 @@ actor NoteImportActor {
                 location: importedNote.location
             )
 
-            if skipDuplicates && existingHashes.contains(hash) {
-                duplicatesSkipped += 1
+            if skipDuplicates, let existing = index.match(importedNote, hash: hash) {
+                guard importedNote.sourceID?.isEmpty == false, !existing.isInTrash,
+                      needsUpdate(existing, from: importedNote) else {
+                    duplicatesSkipped += 1
+                    continue
+                }
+                let key = existing.id.uuidString
+                if digests[key] == nil && previous == nil { previous = try loadDigests() }
+                let baseline = digests[key] ?? previous?[key]
+                // 旧库无摘要，两个默认时间戳在初始化时分别生成。
+                let edited = try baseline.map { try HashService.contentDigest(existing) != $0 }
+                    ?? (existing.updatedAt.timeIntervalSince(existing.importedAt) > 0.001)
+                guard !edited else {
+                    conflicts += 1
+                    continue
+                }
+                update(existing, from: importedNote)
+                digests[key] = try HashService.contentDigest(existing)
+                notesUpdated += 1
                 continue
             }
-            existingHashes.insert(hash)
 
             let (book, created) = findOrCreateBook(
                 title: importedNote.bookTitle,
@@ -145,12 +185,14 @@ actor NoteImportActor {
                 sourceHash: hash
             )
             book.notes.append(note)
+            if skipDuplicates { index.insert(note) }
+            if importedNote.sourceID?.isEmpty == false {
+                digests[note.id.uuidString] = try HashService.contentDigest(note)
+            }
             book.lastImportedAt = Date()
             book.updatedAt = Date()
             notesCreated += 1
         }
-
-        try modelContext.save()
 
         let record = ImportRecord(
             fileName: fileName,
@@ -158,10 +200,13 @@ actor NoteImportActor {
             source: sourceName,
             booksCreated: booksCreated,
             notesCreated: notesCreated,
+            notesUpdated: notesUpdated,
             duplicatesSkipped: duplicatesSkipped,
             failedCount: failedCount,
             message: Self.makeDetail(
                 notesCreated: notesCreated,
+                notesUpdated: notesUpdated,
+                conflicts: conflicts,
                 duplicatesSkipped: duplicatesSkipped,
                 lowCountNotesSkipped: lowCountNotesSkipped,
                 skippedBookCount: skippedBookCount,
@@ -169,23 +214,50 @@ actor NoteImportActor {
                 failures: result.failures
             )
         )
+        if !digests.isEmpty { record.contentDigests = try JSONEncoder().encode(digests) }
         modelContext.insert(record)
         try modelContext.save()
 
-        return PersistedImportSummary(record)
-            .withSkippedLowNoteBooks(skippedLowNoteBooks)
+        return (record, skippedLowNoteBooks)
     }
 
-    private func getExistingHashes() -> Set<String> {
-        var descriptor = FetchDescriptor<ReadingNote>()
-        descriptor.sortBy = [SortDescriptor(\.sourceHash)]
-        let notes = (try? modelContext.fetch(descriptor)) ?? []
-        return Set(notes.map { $0.sourceHash })
+    private func needsUpdate(_ note: ReadingNote, from value: ImportedNote) -> Bool {
+        note.highlight != value.highlight || note.userNote != value.userNote
+            || note.chapter != value.chapter || note.location != value.location
+            || note.noteKind != value.noteKind
+            || (value.sourceURL != nil && note.sourceURL != value.sourceURL)
+            || (value.createdAt != nil && note.createdAt != value.createdAt)
     }
 
-    private func buildBookCache() -> [String: Book] {
+    private func update(_ note: ReadingNote, from value: ImportedNote) {
+        note.highlight = value.highlight
+        note.userNote = value.userNote
+        note.chapter = value.chapter
+        note.location = value.location
+        note.noteKind = value.noteKind
+        note.sourceURL = value.sourceURL ?? note.sourceURL
+        note.createdAt = value.createdAt ?? note.createdAt
+        note.updatedAt = Date()
+        note.book?.lastImportedAt = note.updatedAt
+        note.book?.updatedAt = note.updatedAt
+    }
+
+    private func loadDigests() throws -> [String: Data] {
+        let records = try modelContext.fetch(FetchDescriptor<ImportRecord>(
+            predicate: #Predicate { $0.contentDigests != nil },
+            sortBy: [SortDescriptor(\.importedAt, order: .reverse)]
+        ))
+        var digests: [String: Data] = [:]
+        for record in records {
+            guard let data = record.contentDigests else { continue }
+            digests.merge(try JSONDecoder().decode([String: Data].self, from: data)) { latest, _ in latest }
+        }
+        return digests
+    }
+
+    private func buildBookCache() throws -> [String: Book] {
         let descriptor = FetchDescriptor<Book>()
-        let books = (try? modelContext.fetch(descriptor)) ?? []
+        let books = try modelContext.fetch(descriptor)
         var cache: [String: Book] = [:]
         cache.reserveCapacity(books.count)
         for book in books {
@@ -253,6 +325,8 @@ actor NoteImportActor {
 
     private static func makeDetail(
         notesCreated: Int,
+        notesUpdated: Int,
+        conflicts: Int,
         duplicatesSkipped: Int,
         lowCountNotesSkipped: Int,
         skippedBookCount: Int,
@@ -260,6 +334,8 @@ actor NoteImportActor {
         failures: [ImportFailure]
     ) -> String {
         var detail = "成功导入 \(notesCreated) 条笔记"
+        if notesUpdated > 0 { detail += "，更新 \(notesUpdated) 条" }
+        if conflicts > 0 { detail += "，保留 \(conflicts) 条本地编辑" }
         if duplicatesSkipped > 0 {
             detail += "，跳过 \(duplicatesSkipped) 条重复"
         }
@@ -280,6 +356,53 @@ actor NoteImportActor {
     }
 }
 
+private struct NoteIndex {
+    private struct Identity: Hashable {
+        let source: String
+        let id: String
+    }
+
+    private var byID: [Identity: ReadingNote] = [:]
+    private var byHash: [String: ReadingNote] = [:]
+    private var byRange: [String: [ReadingNote]] = [:]
+
+    mutating func insert(_ note: ReadingNote) {
+        guard let id = note.sourceID, !id.isEmpty else {
+            byHash[note.sourceHash] = note
+            return
+        }
+        byID[Identity(source: note.source, id: id)] = note
+        if note.source == "weread_skill", id.hasPrefix("merged:") || id.hasPrefix("bookmark:"),
+           let range = note.location, !range.isEmpty {
+            byRange[range, default: []].append(note)
+        }
+    }
+
+    func match(_ value: ImportedNote, hash: String) -> ReadingNote? {
+        guard let id = value.sourceID, !id.isEmpty else { return byHash[hash] }
+        if let exact = byID[Identity(source: value.source, id: id)] { return exact }
+        // 旧版补写想法会切换 ID。仅在不同类型间匹配，避免合并同一位置的独立划线。
+        guard value.source == "weread_skill", id.hasPrefix("merged:") || id.hasPrefix("bookmark:"),
+              let range = value.location, let candidates = byRange[range] else { return nil }
+        let matches = candidates.filter { note in
+            guard let oldID = note.sourceID, oldID.hasPrefix("merged:") != id.hasPrefix("merged:"),
+                  note.location == range else { return false }
+            if let oldBook = bookID(oldID, note.sourceURL), let newBook = bookID(id, value.sourceURL) {
+                return oldBook == newBook
+            }
+            return note.book?.title == value.bookTitle && note.book?.author == value.author
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private func bookID(_ id: String, _ url: String?) -> String? {
+        let parts = id.split(separator: ":", maxSplits: 2)
+        if parts.count == 3 { return String(parts[1]) }
+        guard let url else { return nil }
+        return URLComponents(string: url)?.queryItems?.first { $0.name == "bookId" || $0.name == "bId" }?.value
+    }
+}
+
 /// 导入完成后给 UI 使用的普通值对象。
 ///
 /// SwiftData 的 `@Model` 对象绑定在创建它的 ModelContext/Actor 上，不能把
@@ -291,6 +414,7 @@ struct PersistedImportSummary: Sendable {
     let source: String
     let booksCreated: Int
     let notesCreated: Int
+    let notesUpdated: Int
     let duplicatesSkipped: Int
     let failedCount: Int
     let message: String
@@ -302,6 +426,7 @@ struct PersistedImportSummary: Sendable {
         source: String,
         booksCreated: Int,
         notesCreated: Int,
+        notesUpdated: Int = 0,
         duplicatesSkipped: Int,
         failedCount: Int,
         message: String,
@@ -312,6 +437,7 @@ struct PersistedImportSummary: Sendable {
         self.source = source
         self.booksCreated = booksCreated
         self.notesCreated = notesCreated
+        self.notesUpdated = notesUpdated
         self.duplicatesSkipped = duplicatesSkipped
         self.failedCount = failedCount
         self.message = message
@@ -325,6 +451,7 @@ struct PersistedImportSummary: Sendable {
             source: record.source,
             booksCreated: record.booksCreated,
             notesCreated: record.notesCreated,
+            notesUpdated: record.notesUpdated,
             duplicatesSkipped: record.duplicatesSkipped,
             failedCount: record.failedCount,
             message: record.message ?? "导入完成",
@@ -339,6 +466,7 @@ struct PersistedImportSummary: Sendable {
             source: source,
             booksCreated: booksCreated,
             notesCreated: notesCreated,
+            notesUpdated: notesUpdated,
             duplicatesSkipped: duplicatesSkipped,
             failedCount: failedCount,
             message: message,

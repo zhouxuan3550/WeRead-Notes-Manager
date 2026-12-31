@@ -1,4 +1,5 @@
 import AppKit
+import SwiftData
 import SwiftUI
 
 struct NoteDetailView: View {
@@ -13,27 +14,31 @@ struct NoteDetailView: View {
     @State private var editLocation = ""
     @State private var exportError: String?
     @State private var statusMessage: String?
-    @State private var cardTemplate: ReadingCardTemplate = .dark
     @State private var showAskAI = false
-    @State private var showExportOptions = false
     @State private var showWritingCard = false
+    @State private var showDeleteConfirmation = false
+    @State private var copiedQuote = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                navigationBar
-                header
-                Divider()
-                highlightSection
-                if let userNote = note.userNote, !userNote.isEmpty {
-                    userNoteSection(userNote)
+        VStack(spacing: 0) {
+            navigationBar
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    header
+                    highlightSection
+                    userNoteSection
+                    Divider()
+                    metadataAndTagsSection
                 }
-                metadataSection
-                actionButtons
-                noteStepper
+                .padding(.horizontal, 36)
+                .padding(.vertical, 28)
+                .frame(maxWidth: 800)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .padding(24)
+            .id(note.id)
         }
+        .tint(palette.accent)
         .sheet(isPresented: $isEditing) {
             editSheet
         }
@@ -51,22 +56,19 @@ struct NoteDetailView: View {
         } message: {
             Text(exportError ?? "")
         }
-        .overlay(alignment: .bottom) {
+        .safeAreaInset(edge: .bottom) {
             if let statusMessage {
                 Text(statusMessage)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule()
-                            .fill(palette.surfaceElevated)
-                            .overlay(Capsule().stroke(palette.borderMedium, lineWidth: 0.5))
-                    )
-                    .padding(.bottom, 20)
-                    .transition(.opacity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity)
+                    .background(palette.surfaceElevated)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: statusMessage)
     }
 
     // MARK: - Sharing helpers (Feature 8)
@@ -92,288 +94,278 @@ struct NoteDetailView: View {
     }
 
     private var navigationBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                returnToBook()
-            } label: {
+        let notes = orderedNotes
+        let index = notes.firstIndex { $0.id == note.id }
+        let previous = index.flatMap { $0 > 0 ? notes[$0 - 1] : nil }
+        let next = index.flatMap { $0 + 1 < notes.count ? notes[$0 + 1] : nil }
+        return HStack(spacing: 10) {
+            Button(action: returnToBook) {
                 Label("返回本书", systemImage: "chevron.left")
             }
-            .flatActionButton(height: 32)
             .keyboardShortcut("[", modifiers: [.command])
-
-            if let positionText {
-                Text(positionText)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(palette.surfaceElevated)
-                            .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.5))
-                    )
-            }
-
-            Spacer()
-
+            Divider().frame(height: 16)
             Button {
-                goToPreviousNote()
+                navigate(to: previous)
             } label: {
-                Label("上一条", systemImage: "chevron.up")
+                Label("上一条笔记", systemImage: "arrow.left")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
             }
-            .flatActionButton(height: 32)
-            .disabled(previousNote == nil)
+            .disabled(previous == nil)
+            .help(previous.map { "上一条：\(shortTitle(for: $0))" } ?? "已经是第一条")
             .keyboardShortcut(.leftArrow, modifiers: [])
-
-            Button {
-                goToNextNote()
-            } label: {
-                Label("下一条", systemImage: "chevron.down")
+            if let index {
+                Text("\(index + 1) / \(notes.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
             }
-            .flatActionButton(height: 32)
-            .disabled(nextNote == nil)
+            Button {
+                navigate(to: next)
+            } label: {
+                Label("下一条笔记", systemImage: "arrow.right")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
+            }
+            .disabled(next == nil)
+            .help(next.map { "下一条：\(shortTitle(for: $0))" } ?? "已经是最后一条")
             .keyboardShortcut(.rightArrow, modifiers: [])
+            Spacer()
+            actionButtons
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .frame(height: 60)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let bookTitle = note.book?.title {
-                Text(bookTitle)
-                    .font(.system(size: 20, weight: .bold))
+            if let title = note.book?.title {
+                Text(title)
+                    .font(.title2.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
             }
-            HStack(spacing: 8) {
-                if let author = note.book?.author {
-                    Text(author)
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                if let chapter = note.chapter {
-                    Text("· \(chapter)")
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.textSecondary)
-                }
+            let details = [note.book?.author, note.chapter].compactMap { $0 }.filter { !$0.isEmpty }
+            if !details.isEmpty {
+                Text(details.joined(separator: " · "))
+                    .foregroundStyle(palette.textSecondary)
             }
         }
     }
 
     private var highlightSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("原文划线")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("原文摘录", systemImage: "quote.opening")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(palette.accent)
+                Spacer()
+                Button {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(note.highlight, forType: .string)
+                    copiedQuote = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                        copiedQuote = false
+                    }
+                } label: {
+                    Label(copiedQuote ? "已复制" : "复制原文", systemImage: copiedQuote ? "checkmark" : "doc.on.doc")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(copiedQuote ? palette.accent : palette.textSecondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("复制原文")
+            }
             Text(note.highlight)
-                .font(.system(size: 16))
+                .font(.system(size: 19, design: .serif))
+                .lineSpacing(8)
                 .foregroundStyle(palette.textPrimary)
-                .lineSpacing(4)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(palette.surfaceElevated)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(palette.borderSubtle, lineWidth: 1)
-                )
+                .textSelection(.enabled)
         }
     }
 
-    private func userNoteSection(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("我的想法")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
-            Text(text)
-                .font(.system(size: 15))
-                .foregroundStyle(palette.textPrimary)
-                .lineSpacing(4)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(palette.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(palette.borderSubtle, lineWidth: 1)
-                )
+    @ViewBuilder
+    private var userNoteSection: some View {
+        if let thought = note.userNote, !thought.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("我的想法", systemImage: "bubble.left")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(palette.accent)
+                Text(thought)
+                    .font(.system(size: 15))
+                    .lineSpacing(6)
+                    .foregroundStyle(palette.textPrimary)
+                    .textSelection(.enabled)
+            }
+            .padding(.leading, 16)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(palette.accent.opacity(0.5)).frame(width: 2)
+            }
+        } else {
+            Button(action: startEditing) {
+                Label("添加想法", systemImage: "square.and.pencil")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
         }
     }
 
-    private var metadataSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let location = note.location, !location.isEmpty {
-                metaRow("位置", location)
-            }
-            if let createdAt = note.createdAt {
-                metaRow("创建时间", createdAt.shortString)
-            }
-            metaRow("导入时间", note.importedAt.shortString)
-            metaRow("复习次数", "\(note.reviewCount) 次")
-            if let lastReviewed = note.lastReviewedAt {
-                metaRow("上次复习", lastReviewed.shortString)
-            }
-            metaRow("收藏", note.isFavorite ? "是" : "否")
-            metaRow("已复习", note.isReviewed ? "是" : "否")
+    private var metadataAndTagsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            FlowLayout(spacing: 8) {
+                if let createdAt = note.createdAt {
+                    metaBadge(icon: "calendar", text: "创建于 \(createdAt.shortString)")
+                }
 
-            Divider().padding(.vertical, 4)
+                metaBadge(icon: "clock", text: "导入于 \(note.importedAt.shortString)")
+
+                metaBadge(icon: "character.book.closed", text: "\(note.highlight.count) 字")
+
+                if note.reviewCount > 0 {
+                    metaBadge(icon: "arrow.clockwise", text: "已复习 \(note.reviewCount) 次")
+                }
+
+                if let lastReviewed = note.lastReviewedAt {
+                    metaBadge(icon: "checkmark.circle", text: "上次复习 \(lastReviewed.shortString)")
+                }
+
+                if let location = note.location, !location.isEmpty {
+                    metaBadge(icon: "mappin.and.ellipse", text: location)
+                        .frame(maxWidth: 280, alignment: .leading)
+                        .help(location)
+                }
+            }
 
             TagChipEditor(note: note)
         }
-        .padding(.top, 8)
     }
 
-    private func metaRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.system(size: 13))
+    private func metaBadge(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textTertiary)
+            Text(text)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
                 .foregroundStyle(palette.textSecondary)
-                .frame(width: 72, alignment: .leading)
-            Text(value)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.textPrimary)
         }
     }
 
     private var actionButtons: some View {
         HStack(spacing: 12) {
-            // MARK: 一级操作
             Button {
                 appVM.toggleFavorite(note)
             } label: {
-                Label(note.isFavorite ? "已收藏" : "收藏", systemImage: note.isFavorite ? "star.fill" : "star")
+                Label(note.isFavorite ? "取消收藏" : "收藏", systemImage: note.isFavorite ? "star.fill" : "star")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(note.isFavorite ? palette.accent : palette.textSecondary)
+                    .frame(width: 28, height: 28)
             }
-            .flatActionButton(note.isFavorite ? .accent : .secondary, height: 32)
-
+            .help(note.isFavorite ? "取消收藏" : "收藏")
             Button {
                 appVM.markReviewed(note)
             } label: {
-                Label("已复习", systemImage: "checkmark.circle.fill")
+                Label(note.isReviewed ? "已复习" : "标记复习", systemImage: note.isReviewed ? "checkmark.circle.fill" : "checkmark.circle")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(note.isReviewed ? palette.accent : palette.textSecondary)
+                    .frame(width: 28, height: 28)
             }
-            .flatActionButton(.secondary, height: 32)
-
+            .help(note.isReviewed ? "已复习" : "标记复习")
+            Button(action: startEditing) {
+                Label("编辑", systemImage: "pencil")
+            }
             Button {
                 showAskAI = true
             } label: {
                 Label("问 AI", systemImage: "sparkles")
             }
-            .flatActionButton(.accent, height: 32)
+            .foregroundStyle(palette.accent)
+            .disabled(note.isInTrash)
 
-            Spacer()
-
-            // MARK: 导出与分享
-            HStack(spacing: 8) {
-                Picker("模板", selection: $cardTemplate) {
+            Menu {
+                Menu("生成卡片") {
                     ForEach(ReadingCardTemplate.allCases) { template in
-                        Text(template.label).tag(template)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(width: 80)
-
-                Button {
-                    do {
-                        try ReadingCardExporter.export(note: note, template: cardTemplate)
-                    } catch {
-                        exportError = error.localizedDescription
-                    }
-                } label: {
-                    Label("卡片", systemImage: "photo")
-                }
-                .flatActionButton(.secondary, height: 32)
-
-                Menu {
-                    if let sourceURL = note.sourceURL, let url = URL(string: sourceURL) {
-                        Button {
-                            NSWorkspace.shared.open(url)
-                        } label: {
-                            Label("打开微信读书", systemImage: "arrow.up.forward.app")
+                        Button(template.label, systemImage: "photo") {
+                            do {
+                                try ReadingCardExporter.export(note: note, template: template)
+                            } catch {
+                                exportError = error.localizedDescription
+                            }
                         }
                     }
+                }
+                Button {
+                    showWritingCard = true
+                } label: {
+                    Label("生成素材卡", systemImage: "rectangle.stack")
+                }
+                .disabled(note.isInTrash)
 
-                    Button {
-                        showWritingCard = true
-                    } label: {
-                        Label("生成素材卡", systemImage: "rectangle.stack")
-                    }
-
-                    Button {
-                        exportToAnki()
-                    } label: {
-                        Label("导出 Anki", systemImage: "rectangle.on.rectangle")
-                    }
-
-                    Button {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(renderMarkdownQuote(), forType: .string)
-                        statusMessage = "已复制 Markdown 引用"
-                    } label: {
-                        Label("复制 Markdown 引用", systemImage: "doc.on.doc")
-                    }
-
-                    ShareLink(
-                        item: renderShareText(),
-                        subject: Text(note.book?.title ?? "书摘"),
-                        message: Text(note.highlight),
-                        preview: SharePreview(
-                            note.book?.title ?? "书摘",
-                            image: Image(systemName: "book")
-                        )
-                    ) {
-                        Label("分享", systemImage: "square.and.arrow.up")
+                Button {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(renderMarkdownQuote(), forType: .string)
+                    statusMessage = "已复制 Markdown 引用"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        statusMessage = nil
                     }
                 } label: {
-                    Label("更多", systemImage: "ellipsis.circle")
+                    Label("复制 Markdown 引用", systemImage: "doc.on.doc")
                 }
-                .menuStyle(.borderlessButton)
-                .flatActionButton(.secondary, height: 32)
-            }
 
-            // MARK: 笔记管理
-            Button {
-                startEditing()
-            } label: {
-                Label("编辑", systemImage: "pencil")
-            }
-            .flatActionButton(.secondary, height: 32)
+                if let sourceURL = note.sourceURL, let url = URL(string: sourceURL) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Label("打开微信读书", systemImage: "arrow.up.forward.app")
+                    }
+                }
 
-            Button(role: .destructive) {
-                appVM.deleteNote(note, context: modelContext)
+                Button {
+                    exportToAnki()
+                } label: {
+                    Label("导出 Anki", systemImage: "rectangle.on.rectangle")
+                }
+
+                ShareLink(
+                    item: renderShareText(),
+                    subject: Text(note.book?.title ?? "书摘"),
+                    message: Text(note.highlight),
+                    preview: SharePreview(
+                        note.book?.title ?? "书摘",
+                        image: Image(systemName: "book")
+                    )
+                ) {
+                    Label("系统分享...", systemImage: "square.and.arrow.up")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    showDeleteConfirmation = true
+                } label: {
+                    Label("移到回收站", systemImage: "trash")
+                }
             } label: {
-                Label("删除", systemImage: "trash")
+                Label("更多操作", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
             }
-            .flatActionButton(.destructive, height: 32)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 28)
+            .help("生成卡片、分享、导出与删除")
+            .confirmationDialog(
+                "确认删除此条笔记？",
+                isPresented: $showDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("删除笔记", role: .destructive) {
+                    appVM.deleteNote(note, context: modelContext)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("移到回收站后，可在清理前恢复。")
+            }
         }
-        .padding(.top, 12)
-    }
-
-    private var noteStepper: some View {
-        HStack(spacing: 12) {
-            Button {
-                goToPreviousNote()
-            } label: {
-                Label(previousNoteLabel, systemImage: "arrow.up")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .flatActionButton(height: 32)
-            .controlSize(.large)
-            .disabled(previousNote == nil)
-
-            Button {
-                goToNextNote()
-            } label: {
-                Label(nextNoteLabel, systemImage: "arrow.down")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .flatActionButton(height: 32)
-            .controlSize(.large)
-            .disabled(nextNote == nil)
-        }
-        .padding(.top, 4)
     }
 
     private func startEditing() {
@@ -388,50 +380,11 @@ struct NoteDetailView: View {
         guard let book = note.book else {
             return []
         }
-        return book.notes.sorted {
+        return book.activeNotes.sorted {
             let left = "\($0.chapter ?? "未分章")|\($0.location ?? "")|\($0.createdAt?.timeIntervalSince1970 ?? 0)"
             let right = "\($1.chapter ?? "未分章")|\($1.location ?? "")|\($1.createdAt?.timeIntervalSince1970 ?? 0)"
             return left.localizedStandardCompare(right) == .orderedAscending
         }
-    }
-
-    private var currentIndex: Int? {
-        orderedNotes.firstIndex { $0.id == note.id }
-    }
-
-    private var previousNote: ReadingNote? {
-        guard let currentIndex, currentIndex > 0 else {
-            return nil
-        }
-        return orderedNotes[currentIndex - 1]
-    }
-
-    private var nextNote: ReadingNote? {
-        guard let currentIndex, currentIndex + 1 < orderedNotes.count else {
-            return nil
-        }
-        return orderedNotes[currentIndex + 1]
-    }
-
-    private var positionText: String? {
-        guard let currentIndex else {
-            return nil
-        }
-        return "第 \(currentIndex + 1) / \(orderedNotes.count) 条"
-    }
-
-    private var previousNoteLabel: String {
-        guard let previousNote else {
-            return "已经是第一条"
-        }
-        return "上一条：\(shortTitle(for: previousNote))"
-    }
-
-    private var nextNoteLabel: String {
-        guard let nextNote else {
-            return "已经是最后一条"
-        }
-        return "下一条：\(shortTitle(for: nextNote))"
     }
 
     private func shortTitle(for note: ReadingNote) -> String {
@@ -450,48 +403,56 @@ struct NoteDetailView: View {
         appVM.selectedNote = nil
     }
 
-    private func goToPreviousNote() {
-        guard let previousNote else {
-            return
-        }
-        appVM.selectedBook = previousNote.book
-        appVM.selectedNote = previousNote
-    }
-
-    private func goToNextNote() {
-        guard let nextNote else {
-            return
-        }
-        appVM.selectedBook = nextNote.book
-        appVM.selectedNote = nextNote
+    private func navigate(to destination: ReadingNote?) {
+        guard let destination, !destination.isInTrash else { return }
+        appVM.selectedBook = destination.book
+        appVM.selectedNote = destination
     }
 
     private var editSheet: some View {
-        VStack(spacing: 16) {
-            Text("编辑笔记")
-                .font(.system(size: 18, weight: .semibold))
+        VStack(alignment: .leading, spacing: 16) {
+            Text("编辑笔记与划线")
+                .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(palette.textPrimary)
-            TextField("章节", text: $editChapter)
-                .textFieldStyle(.roundedBorder)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("划线内容")
-                    .font(.system(size: 13, weight: .medium))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("划线原文")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
-                ThemedTextEditor(text: $editHighlight, minHeight: 80)
+                ThemedTextEditor(text: $editHighlight, minHeight: 90)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("我的想法")
-                    .font(.system(size: 13, weight: .medium))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("我的想法与批注")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
-                ThemedTextEditor(text: $editUserNote, minHeight: 60)
+                ThemedTextEditor(text: $editUserNote, minHeight: 70)
             }
-            TextField("位置 / 页码", text: $editLocation)
-                .textFieldStyle(.roundedBorder)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("章节")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    TextField("章节名称", text: $editChapter)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("位置 / 页码")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    TextField("例如：第42页 或 35%", text: $editLocation)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
             HStack {
                 Button("取消") { isEditing = false }
+                    .keyboardShortcut(.cancelAction)
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
-                Button("保存") {
+                Button("保存修改") {
                     note.highlight = editHighlight.trimmingCharacters(in: .whitespaces)
                     let un = editUserNote.trimmingCharacters(in: .whitespaces)
                     note.userNote = un.isEmpty ? nil : un
@@ -505,9 +466,10 @@ struct NoteDetailView: View {
                 .flatActionButton(.accent, height: 32)
                 .disabled(editHighlight.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            .padding(.top, 4)
         }
         .padding(24)
-        .frame(width: 440, height: 420)
+        .frame(width: 480, height: 460)
         .background(palette.background)
     }
 
@@ -545,6 +507,9 @@ struct NoteDetailView: View {
             do {
                 try csv.write(to: url, atomically: true, encoding: .utf8)
                 statusMessage = "已导出 Anki 卡片"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    statusMessage = nil
+                }
             } catch {
                 exportError = error.localizedDescription
             }

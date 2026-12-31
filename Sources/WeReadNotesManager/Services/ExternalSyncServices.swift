@@ -17,6 +17,7 @@ enum ObsidianExporter {
     /// 把单本书导出为 Obsidian 友好的 Markdown 文件夹。
     /// 每个笔记一个 .md，包含 frontmatter（tags / book / created / source）。
     static func export(notes: [ReadingNote], book: Book) -> String {
+        let notes = notes.filter { !$0.isInTrash }
         var output = ""
 
         // 索引文件
@@ -35,6 +36,7 @@ enum ObsidianExporter {
 
     /// 单条笔记转 Obsidian Markdown。
     static func exportNote(_ note: ReadingNote) -> String {
+        guard !note.isInTrash else { return "" }
         var md = "---\n"
         md += "id: \(note.id.uuidString)\n"
         if let book = note.book {
@@ -82,6 +84,7 @@ enum ObsidianExporter {
 enum NotionExporter {
     /// 单条笔记 → Notion Markdown 块（Notion API 直接导入格式）。
     static func exportNote(_ note: ReadingNote) -> String {
+        guard !note.isInTrash else { return "" }
         var md = "## \(String(note.highlight.prefix(80)))\n\n"
         if let book = note.book {
             md += "**书名**：\(book.title)"
@@ -112,15 +115,16 @@ enum NotionExporter {
 
     /// 整本书导出（带 Notion 数据库属性模拟）。
     static func exportBook(_ book: Book) -> String {
+        let notes = book.activeNotes
         var md = "# 📚 \(book.title)\n\n"
         if let author = book.author {
             md += "**作者**：\(author)\n\n"
         }
-        md += "**笔记数**：\(book.notes.count)\n\n"
+        md += "**笔记数**：\(notes.count)\n\n"
         md += "---\n\n"
 
         // 按章节分组
-        let grouped = Dictionary(grouping: book.notes) { note in
+        let grouped = Dictionary(grouping: notes) { note in
             note.chapter ?? "未分章"
         }
         let sortedChapters = grouped.keys.sorted()
@@ -135,6 +139,7 @@ enum NotionExporter {
 
     /// 生成 Notion API 兼容的 JSON 数据库条目。
     static func notionPageJSON(_ note: ReadingNote) -> [String: Any] {
+        guard !note.isInTrash else { return [:] }
         var properties: [String: Any] = [
             "Name": ["title": [["text": ["content": String(note.highlight.prefix(80))]]]],
             "Highlight": ["rich_text": [["text": ["content": note.highlight]]]],
@@ -163,7 +168,7 @@ enum TanaExporter {
             superTag: "book",
             children: [
                 ["type": "string", "name": "author", "value": book.author ?? ""]
-            ] + book.notes.map { note -> [String: Any] in
+            ] + book.activeNotes.map { note -> [String: Any] in
                 [
                     "type": "node",
                     "name": String(note.highlight.prefix(40)),
@@ -237,8 +242,9 @@ enum ExternalSyncService {
     static func export(book: Book, to destination: Destination) -> String {
         switch destination {
         case .obsidian:
-            var output = ObsidianExporter.export(notes: book.notes, book: book) + "\n\n---\n\n"
-            for note in book.notes {
+            let notes = book.activeNotes
+            var output = ObsidianExporter.export(notes: notes, book: book) + "\n\n---\n\n"
+            for note in notes {
                 output += ObsidianExporter.exportNote(note) + "\n\n"
             }
             return output

@@ -9,11 +9,6 @@ struct CrossNoteAskView: View {
     @Environment(\.themePalette) private var palette
     @Query(sort: \Book.updatedAt, order: .reverse) private var allBooks: [Book]
 
-    @AppStorage("aiProvider") private var aiProviderRaw = AIProvider.openAI.rawValue
-    @AppStorage("openAIModel") private var openAIModel = AIProvider.openAI.defaultModel
-    @AppStorage("deepSeekModel") private var deepSeekModel = AIProvider.deepSeek.defaultModel
-    @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
-
     @State private var selectedBook: Book?
     @State private var selectedNoteIDs: Set<UUID> = []
     @State private var isProcessing = false
@@ -38,24 +33,23 @@ struct CrossNoteAskView: View {
 
             HStack(spacing: 0) {
                 noteSelectionPanel
-                    .frame(width: 320)
+                    .frame(width: 264)
 
                 Divider()
 
                 aiProcessingPanel
             }
         }
+        .frame(minWidth: 680, minHeight: 560)
+        .background(palette.background)
     }
 
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("AI 助手")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("选择笔记，让 AI 帮你处理；或直接跨书提问")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
+            Label("AI 助手", systemImage: "sparkles")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             if isProcessing {
                 HStack(spacing: 8) {
@@ -63,7 +57,7 @@ struct CrossNoteAskView: View {
                         .controlSize(.small)
                     Text("处理中...")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                 }
             }
         }
@@ -76,11 +70,11 @@ struct CrossNoteAskView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("选择书籍")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
 
-                Picker("", selection: Binding(
+                Picker("选择书籍", selection: Binding(
                     get: { selectedBook },
                     set: { selectedBook = $0; selectedNoteIDs.removeAll() }
                 )) {
@@ -92,6 +86,7 @@ struct CrossNoteAskView: View {
                         }
                     }
                 }
+                .labelsHidden()
                 .pickerStyle(.menu)
                 .padding(.horizontal, 12)
             }
@@ -102,7 +97,7 @@ struct CrossNoteAskView: View {
                 HStack {
                     Text("选择笔记 (\(selectedNoteIDs.count))")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                     Spacer()
                     if !selectedNoteIDs.isEmpty {
                         Button("清空") {
@@ -112,6 +107,7 @@ struct CrossNoteAskView: View {
                         .controlSize(.mini)
                     }
                 }
+                .frame(height: 32)
                 .padding(.horizontal, 16)
 
                 ScrollView {
@@ -138,7 +134,7 @@ struct CrossNoteAskView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("快捷选择")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
 
                 HStack(spacing: 8) {
                     Button("全部") {
@@ -157,203 +153,123 @@ struct CrossNoteAskView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
-        .background(palette.surface.opacity(0.30))
+        .background(palette.surface)
     }
 
     private var aiProcessingPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("快捷功能")
-                    .font(.system(size: 13, weight: .semibold))
-
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    QuickActionButton(
-                        title: "总结笔记",
-                        subtitle: "提炼核心内容",
-                        icon: "doc.text.magnifyingglass"
-                    ) { performAction(.summarize) }
-
-                    QuickActionButton(
-                        title: "提取要点",
-                        subtitle: "关键信息",
-                        icon: "list.bullet"
-                    ) { performAction(.extractKeyPoints) }
-
-                    QuickActionButton(
-                        title: "生成标签",
-                        subtitle: "AI 推荐标签",
-                        icon: "tag"
-                    ) { performAction(.generateTags) }
-
-                    QuickActionButton(
-                        title: "翻译内容",
-                        subtitle: "中英文互译",
-                        icon: "globe"
-                    ) { performAction(.translate) }
-
-                    QuickActionButton(
-                        title: "润色改写",
-                        subtitle: "优化表达",
-                        icon: "wand.and.stars"
-                    ) { performAction(.rewrite) }
-
-                    QuickActionButton(
-                        title: "制作闪卡",
-                        subtitle: "Anki 格式",
-                        icon: "rectangle.on.rectangle"
-                    ) { performAction(.createFlashcards) }
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("快捷功能")
+                .font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 8)], spacing: 8) {
+                quickAction("总结笔记", "doc.text.magnifyingglass", .summarize)
+                quickAction("提取要点", "list.bullet", .extractKeyPoints)
+                quickAction("生成标签", "tag", .generateTags)
+                quickAction("中英互译", "globe", .translate)
+                quickAction("润色改写", "wand.and.stars", .rewrite)
+                quickAction("制作闪卡", "rectangle.on.rectangle", .createFlashcards)
             }
-            .padding(.top, 16)
-            .padding(.horizontal, 16)
+            .disabled(isProcessing || selectedNoteIDs.isEmpty)
 
             Divider()
 
-            // 跨书问答
-            VStack(alignment: .leading, spacing: 10) {
-                Text("跨书问答（RAG）")
-                    .font(.system(size: 13, weight: .semibold))
-
+            HStack {
+                Text("跨书问答")
+                    .font(.headline)
+                Spacer()
+                Text("基于已选的 \(selectedNoteIDs.count) 条笔记")
+                    .font(.callout)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            HStack(alignment: .bottom) {
                 TextEditor(text: $question)
-                    .font(.system(size: 13))
-                    .frame(minHeight: 70)
                     .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .appFieldSurface()
-
-                HStack {
-                    Text("基于已选笔记语义检索最相关片段作答")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        Task { await askWithRAG() }
-                    } label: {
-                        Label(isProcessing ? "思考中..." : "提问", systemImage: "paperplane")
-                    }
-                    .flatActionButton(.accent, height: 32)
-                    .disabled(isProcessing || cleanedAPIKey.isEmpty || question.trimmingCharacters(in: .whitespaces).isEmpty || selectedNoteIDs.isEmpty)
+                    .padding(6)
+                    .frame(height: 70)
+                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("跨书问题")
+                Button {
+                    Task { await askWithRAG() }
+                } label: {
+                    Label(isProcessing ? "思考中..." : "提问", systemImage: "paperplane")
                 }
+                .flatActionButton(.accent, height: 32)
+                .disabled(isProcessing || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedNoteIDs.isEmpty)
             }
-            .padding(.horizontal, 16)
 
             Divider()
-
-            VStack(alignment: .leading, spacing: 12) {
+            HStack {
                 Text("结果")
-                    .font(.system(size: 13, weight: .semibold))
-
-                if let errorMessage {
-                    HStack {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                        Text(errorMessage)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.red)
-                        Spacer()
+                    .font(.headline)
+                Spacer()
+                if !resultText.isEmpty {
+                    Button("复制", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(resultText, forType: .string)
                     }
-                    .padding(12)
-                    .background(Color.red.opacity(0.1))
-                    .cornerRadius(8)
+                    .help("复制结果")
+                    Button("清空", systemImage: "xmark.circle") {
+                        resultText = ""
+                        citations = []
+                    }
+                    .help("清空结果")
                 }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
 
-                ScrollView {
-                    if resultText.isEmpty {
-                        VStack(spacing: 12) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 32))
-                                .foregroundStyle(.tertiary)
-                            Text("选择笔记后使用快捷功能或直接提问")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(.vertical, 40)
-                    } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(palette.error)
+                            .textSelection(.enabled)
+                    } else if resultText.isEmpty && !isProcessing {
+                        Text(selectedNoteIDs.isEmpty ? "尚未选择笔记" : "暂无结果")
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    if !resultText.isEmpty {
                         Text(resultText)
-                            .font(.system(size: 13))
+                            .font(.system(size: 14))
                             .lineSpacing(4)
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
                     }
-                }
-                .appFieldSurface(cornerRadius: DesignSystem.CornerRadius.lg)
-
-                if !citations.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
+                    if !citations.isEmpty {
                         Text("引用片段")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .font(.headline)
                         ForEach(citations) { citation in
                             Button {
                                 jumpTo(citation: citation)
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack {
                                     Text("[片段 \(citation.index)]")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(palette.accent)
                                     Text(citation.preview)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Spacer()
                                 }
-                                .padding(8)
-                                .appOptionSurface()
+                                .font(.callout)
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-
-                if !resultText.isEmpty {
-                    HStack(spacing: 8) {
-                        Spacer()
-                        Button("复制") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(resultText, forType: .string)
-                        }
-                        .flatActionButton(height: 32)
-
-                        Button("清空") {
-                            resultText = ""
-                            citations = []
-                        }
-                        .flatActionButton(height: 32)
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
         }
+        .padding(16)
+    }
+
+    private func quickAction(_ title: String, _ icon: String, _ action: QuickAction) -> some View {
+        Button {
+            performAction(action)
+        } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity)
+        }
+        .flatActionButton(height: 32)
     }
 
     private var availableNotes: [ReadingNote] {
-        let notes: [ReadingNote]
-        if let book = selectedBook {
-            notes = book.notes.filter { !$0.isDeleted }
-        } else {
-            notes = appVM.allNotes
-        }
-        return notes.filter { !$0.isDeleted }
-    }
-
-    private var cleanedAPIKey: String {
-        KeychainService.loadAPIKey(for: currentProvider) ?? ""
-    }
-
-    private var currentProvider: AIProvider {
-        AIProvider(rawValue: aiProviderRaw) ?? .openAI
-    }
-
-    private var currentModel: String {
-        switch currentProvider {
-        case .openAI: return openAIModel
-        case .deepSeek: return deepSeekModel
-        case .glm: return glmModel
-        case .minimax, .aliyun, .doubao: return currentProvider.savedModel
-        }
+        (selectedBook?.notes ?? appVM.allNotes).filter { !$0.isInTrash }
     }
 
     private var selectedNotes: [ReadingNote] {
@@ -361,15 +277,7 @@ struct CrossNoteAskView: View {
     }
 
     private func performAction(_ action: QuickAction) {
-        guard !selectedNoteIDs.isEmpty else {
-            errorMessage = "请先选择笔记"
-            return
-        }
-
-        guard !cleanedAPIKey.isEmpty else {
-            errorMessage = "请先在设置中配置 AI API Key"
-            return
-        }
+        guard !isProcessing else { return }
 
         isProcessing = true
         errorMessage = nil
@@ -377,39 +285,30 @@ struct CrossNoteAskView: View {
         citations = []
 
         Task {
-            await runAction(action)
-        }
-    }
-
-    private func runAction(_ action: QuickAction) async {
-        let notesArray = Array(selectedNotes)
-        let service = AIChatService(provider: currentProvider, apiKey: cleanedAPIKey, model: currentModel)
-
-        do {
-            let prompt = buildPrompt(for: action, notes: notesArray)
-            var text = ""
-            for try await delta in service.askStream(input: prompt) {
-                text += delta
-            }
-            await MainActor.run {
+            defer { isProcessing = false }
+            do {
+                let notes = selectedNotes
+                guard !notes.isEmpty else {
+                    errorMessage = "没有可发送的笔记"
+                    return
+                }
+                let service = try AIChatService.configured()
+                let prompt = buildPrompt(for: action, notes: notes)
+                var text = ""
+                for try await delta in service.askStream(input: prompt) {
+                    text += delta
+                }
                 resultText = text
-                citations = []
-                isProcessing = false
-            }
-        } catch {
-            await MainActor.run {
+            } catch {
                 errorMessage = error.localizedDescription
-                isProcessing = false
             }
         }
     }
 
     private func askWithRAG() async {
-        guard !cleanedAPIKey.isEmpty else {
-            errorMessage = "请先在设置中配置 AI API Key"
-            return
-        }
-        guard !selectedNotes.isEmpty else {
+        guard !isProcessing else { return }
+        let notesArray = selectedNotes
+        guard !notesArray.isEmpty else {
             errorMessage = "请先选择笔记"
             return
         }
@@ -418,38 +317,25 @@ struct CrossNoteAskView: View {
         errorMessage = nil
         resultText = ""
         citations = []
-
-        let notesArray = Array(selectedNotes)
-        let retriever = NoteRetriever(notes: notesArray)
-        let context = retriever.contextString(for: question, k: 8)
-
-        // 构建引用映射
-        let top = retriever.topK(query: question, k: 8)
-        var citationMap: [Int: ReadingNote] = [:]
-        for (index, pair) in top.enumerated() {
-            citationMap[index + 1] = pair.note
-        }
-
-        let service = AIChatService(provider: currentProvider, apiKey: cleanedAPIKey, model: currentModel)
+        defer { isProcessing = false }
 
         do {
+            let service = try AIChatService.configured()
+            let retriever = NoteRetriever(notes: notesArray)
+            let context = retriever.contextString(for: question, k: 8)
+            let top = retriever.topK(query: question, k: 8)
+            var citationMap: [Int: ReadingNote] = [:]
+            for (index, pair) in top.enumerated() {
+                citationMap[index + 1] = pair.note
+            }
             var text = ""
             for try await delta in service.askWithContext(question: question, context: context) {
                 text += delta
             }
-
-            let parsedCitations = extractCitations(from: text, noteMap: citationMap)
-
-            await MainActor.run {
-                resultText = text
-                citations = parsedCitations
-                isProcessing = false
-            }
+            resultText = text
+            citations = extractCitations(from: text, noteMap: citationMap)
         } catch {
-            await MainActor.run {
-                errorMessage = error.localizedDescription
-                isProcessing = false
-            }
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -516,6 +402,7 @@ struct Citation: Identifiable {
 }
 
 private struct NoteSelectionRow: View {
+    @Environment(\.themePalette) private var palette
     let note: ReadingNote
     let isSelected: Bool
     let action: () -> Void
@@ -525,7 +412,7 @@ private struct NoteSelectionRow: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
                     .frame(width: 18)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -533,8 +420,8 @@ private struct NoteSelectionRow: View {
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(2)
                     Text(note.book?.title ?? "未知书籍")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                 }
 
@@ -542,38 +429,10 @@ private struct NoteSelectionRow: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .appOptionSurface(isSelected: isSelected)
+            .background(isSelected ? palette.selectionBackground : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct QuickActionButton: View {
-    let title: String
-    let subtitle: String
-    let icon: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 22)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .flatActionButton(.secondary, height: 54)
     }
 }

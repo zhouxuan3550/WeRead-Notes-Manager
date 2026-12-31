@@ -80,7 +80,7 @@ struct TagsView: View {
                         Text(tag.name)
                             .font(.system(size: 13))
                         Spacer()
-                        Text("\(tag.notes.count)")
+                        Text("\(tag.activeNotes.count)")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -168,12 +168,17 @@ func colorFor(_ tag: Tag) -> Color {
     return Color(hex: hex) ?? .accentColor
 }
 
+private extension Tag {
+    var activeNotes: [ReadingNote] { notes.filter { !$0.isInTrash } }
+}
+
 private struct TagDetailSection: View {
     let tag: Tag
     let color: Color
     @Environment(AppViewModel.self) private var appVM
 
     var body: some View {
+        let notes = tag.activeNotes
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Circle()
@@ -183,16 +188,16 @@ private struct TagDetailSection: View {
                     .font(.system(size: 16, weight: .semibold))
                 Text("·")
                     .foregroundStyle(.tertiary)
-                Text("\(tag.notes.count) 条笔记")
+                Text("\(notes.count) 条笔记")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
 
-            ForEach(tag.notes.prefix(8)) { note in
+            ForEach(notes.prefix(8)) { note in
                 NoteSummaryRow(note: note)
             }
-            if tag.notes.count > 8 {
-                Text("还有 \(tag.notes.count - 8) 条...")
+            if notes.count > 8 {
+                Text("还有 \(notes.count - 8) 条...")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -247,37 +252,41 @@ struct TagChipEditor: View {
                 Spacer()
             }
 
-            FlowLayout(spacing: 6) {
-                ForEach(note.tags) { tag in
-                    let color = colorFor(tag)
-                    Button {
-                        appVM.removeTag(tag, from: note, context: modelContext)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(color)
-                                .frame(width: 6, height: 6)
-                            Text(tag.name)
-                                .font(.system(size: 11))
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8))
+            if !note.tags.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(note.tags) { tag in
+                        let color = colorFor(tag)
+                        Button {
+                            appVM.removeTag(tag, from: note, context: modelContext)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(color)
+                                    .frame(width: 6, height: 6)
+                                Text(tag.name)
+                                    .font(.system(size: 11))
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(color.opacity(0.18)))
+                            .overlay(Capsule().stroke(color.opacity(0.4), lineWidth: 0.5))
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(color.opacity(0.18)))
-                        .overlay(Capsule().stroke(color.opacity(0.4), lineWidth: 0.5))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
-            HStack(spacing: 6) {
-                TextField("添加标签", text: $newTagName)
+            HStack(spacing: 8) {
+                TextField("添加标签...", text: $newTagName)
                     .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 180)
                     .onSubmit { addTag() }
                 Button("添加") { addTag() }
-                    .flatActionButton(height: 32)
+                    .flatActionButton(height: 28)
                     .disabled(Tag.normalize(name: newTagName).isEmpty)
+                Spacer()
             }
         }
     }

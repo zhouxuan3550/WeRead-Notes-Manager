@@ -5,7 +5,10 @@ struct SearchCenterView: View {
     @Environment(\.themePalette) private var palette
     @State private var selectedBookID: UUID?
     @State private var selectedChapter = "全部"
-    @State private var onlyThoughts = false
+    private var onlyThoughts: Bool {
+        get { appVM.searchThoughtsOnly }
+        nonmutating set { appVM.searchThoughtsOnly = newValue }
+    }
     @State private var onlyFavorites = false
 
     var body: some View {
@@ -39,7 +42,7 @@ struct SearchCenterView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(groupedResults, id: \.book.id) { group in
+                    ForEach(groupedResults(results), id: \.book.id) { group in
                         Section {
                             ForEach(group.notes) { note in
                                 SearchResultRow(note: note, query: appVM.searchText) {
@@ -54,7 +57,7 @@ struct SearchCenterView: View {
                                 Spacer()
                                 Text("\(group.notes.count) 条")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.textSecondary)
                             }
                         }
                     }
@@ -63,25 +66,27 @@ struct SearchCenterView: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        .frame(minWidth: 680, minHeight: 560)
+        .background(palette.background)
     }
 
     private func header(resultCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("搜索")
-                        .font(.system(size: 22, weight: .semibold))
-                    Text("\(resultCount) 条结果 · 按书籍分组")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
+                Label("搜索", systemImage: "magnifyingglass")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary, palette.accent)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
+                Text("\(resultCount) 条结果")
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
             }
 
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
                 TextField("搜索书名、作者、章节、划线或想法", text: Binding(
                     get: { appVM.searchText },
                     set: { appVM.searchText = $0 }
@@ -95,13 +100,14 @@ struct SearchCenterView: View {
                         Image(systemName: "xmark.circle.fill")
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.textSecondary)
+                    .accessibilityLabel("清空搜索词")
+                    .help("清空搜索词")
                 }
             }
             .padding(.horizontal, 12)
             .frame(height: 40)
-            .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceElevated.opacity(0.76)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.borderSubtle, lineWidth: 0.8))
+            .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
 
             HStack(spacing: 10) {
                 Picker("书籍", selection: $selectedBookID) {
@@ -111,7 +117,8 @@ struct SearchCenterView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(width: 180)
+                .frame(maxWidth: 220)
+                .onChange(of: selectedBookID) { selectedChapter = "全部" }
 
                 Picker("章节", selection: $selectedChapter) {
                     ForEach(chapterOptions, id: \.self) { chapter in
@@ -119,9 +126,9 @@ struct SearchCenterView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(width: 160)
+                .frame(maxWidth: 190)
 
-                Toggle("有想法", isOn: $onlyThoughts)
+                Toggle("有想法", isOn: Binding(get: { onlyThoughts }, set: { onlyThoughts = $0 }))
                     .toggleStyle(.checkbox)
 
                 Toggle("收藏", isOn: $onlyFavorites)
@@ -139,7 +146,8 @@ struct SearchCenterView: View {
             }
             .font(.system(size: 12))
         }
-        .padding(18)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
     private var filteredResults: [ReadingNote] {
@@ -152,8 +160,8 @@ struct SearchCenterView: View {
         )
     }
 
-    private var groupedResults: [(book: Book, notes: [ReadingNote])] {
-        let grouped = Dictionary(grouping: filteredResults) { note in
+    private func groupedResults(_ results: [ReadingNote]) -> [(book: Book, notes: [ReadingNote])] {
+        let grouped = Dictionary(grouping: results) { note in
             note.book ?? Book(title: "未知书籍", author: nil)
         }
         return grouped
@@ -174,6 +182,7 @@ struct SearchCenterView: View {
 }
 
 private struct SearchResultRow: View {
+    @Environment(\.themePalette) private var palette
     let note: ReadingNote
     let query: String
     let onOpen: () -> Void
@@ -184,18 +193,19 @@ private struct SearchResultRow: View {
                 HStack(spacing: 8) {
                     Text(note.chapter ?? "未分章")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                     Spacer()
                     if note.userNote?.isEmpty == false {
                         Label("想法", systemImage: "quote.bubble")
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.textSecondary)
                     }
                     if note.isFavorite {
                         Image(systemName: "star.fill")
                             .font(.system(size: 10))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(palette.warning)
+                            .accessibilityLabel("已收藏")
                     }
                 }
 
@@ -206,11 +216,12 @@ private struct SearchResultRow: View {
                 if let userNote = note.userNote, !userNote.isEmpty {
                     HighlightedSnippet(text: userNote, query: query)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(2)
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

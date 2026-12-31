@@ -67,7 +67,8 @@ private extension WeReadSkillImporter {
         if let notes = try? decoder.decode([SkillNote].self, from: data) {
             skillNotes = notes
             payloadBooks = []
-        } else if let payload = try? decoder.decode(SkillPayload.self, from: data) {
+        } else if let payload = try? decoder.decode(SkillPayload.self, from: data),
+                  payload.notes != nil || payload.books != nil {
             skillNotes = payload.notes ?? []
             payloadBooks = payload.books ?? []
         } else if let single = try? decoder.decode(SkillNote.self, from: data) {

@@ -37,7 +37,7 @@ struct AutoTagTask: AITask {
     let displayName = "AI 自动标签"
 
     func buildPrompt(input: [AutoTagNoteInput]) -> String {
-        let notesText = input.prefix(30).enumerated().map { index, note in
+        let notesText = input.enumerated().map { index, note in
             var s = "[\(index)] 《\(note.bookTitle ?? "未知")》\(note.chapter.map { " · \($0)" } ?? "")\n划线：\(note.highlight)"
             if let userNote = note.userNote, !userNote.isEmpty {
                 s += "\n想法：\(userNote)"

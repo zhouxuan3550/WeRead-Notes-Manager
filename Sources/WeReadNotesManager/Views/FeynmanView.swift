@@ -94,7 +94,7 @@ struct FeynmanView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(appVM.allNotes.filter { !$0.isDeleted }.prefix(20)) { note in
+                        ForEach(appVM.allNotes.filter { !$0.isInTrash }.prefix(20)) { note in
                             noteChip(note)
                         }
                     }

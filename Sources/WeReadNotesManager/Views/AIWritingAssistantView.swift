@@ -24,11 +24,6 @@ struct AIWritingAssistantView: View {
     @State private var expandedNoteIDs: Set<UUID> = []
     @State private var saveStatus: String?
 
-    @AppStorage("aiProvider") private var aiProviderRaw = AIProvider.openAI.rawValue
-    @AppStorage("openAIModel") private var openAIModel = AIProvider.openAI.defaultModel
-    @AppStorage("deepSeekModel") private var deepSeekModel = AIProvider.deepSeek.defaultModel
-    @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
-
     @Environment(\.themePalette) private var palette
 
     enum WritingGenre: String, CaseIterable, Identifiable {
@@ -59,66 +54,50 @@ struct AIWritingAssistantView: View {
     }
 
     var body: some View {
-        HSplitView {
-            // 左侧：配置 + 相关笔记
-            configPanel
-                .frame(minWidth: 320, idealWidth: 380)
-
-            // 右侧：输出
-            outputPanel
-                .frame(minWidth: 380)
+        VStack(spacing: 0) {
+            Label("AI 写作助手", systemImage: "square.and.pencil")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.textPrimary, palette.accent)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            Divider()
+            HSplitView {
+                configPanel
+                    .frame(minWidth: 276, idealWidth: 300, maxWidth: 420)
+                outputPanel
+                    .frame(minWidth: 340)
+            }
         }
+        .frame(minWidth: 680, minHeight: 560)
+        .background(palette.background)
     }
 
     // MARK: - 左侧配置
 
     private var configPanel: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("AI 写作助手")
-                .font(.title2)
-                .fontWeight(.semibold)
-            Text("基于你的笔记库，让 AI 生成结构化长文")
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
-
-            // 类型选择
             VStack(alignment: .leading, spacing: 8) {
                 Text("文章类型")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    .font(.headline)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                     ForEach(WritingGenre.allCases) { genre in
+                        let selected = selectedGenre == genre
                         Button {
                             selectedGenre = genre
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Image(systemName: genre.systemImage)
-                                    .font(.system(size: 18))
-                                Text(genre.rawValue)
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                Text(genre.subtitle)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(palette.textTertiary)
-                                    .lineLimit(2)
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(selectedGenre == genre
-                                          ? palette.accent.opacity(0.18)
-                                          : palette.surface)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(selectedGenre == genre
-                                            ? palette.accent
-                                            : palette.borderSubtle,
-                                            lineWidth: selectedGenre == genre ? 1.5 : 1)
-                            )
+                            Label(genre.rawValue, systemImage: genre.systemImage)
+                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .background(selected ? palette.selectionBackground : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(genre.subtitle)
                     }
                 }
             }
@@ -126,14 +105,13 @@ struct AIWritingAssistantView: View {
             // 主题输入
             VStack(alignment: .leading, spacing: 6) {
                 Text(topicLabel)
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+                    .font(.headline)
                 TextField(topicPlaceholder, text: $topic, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(2...4)
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.borderSubtle))
+                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel(topicLabel)
                     .onChange(of: topic) { _, _ in
                         refreshRelatedNotes()
                     }
@@ -143,12 +121,11 @@ struct AIWritingAssistantView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("引用笔记")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
+                        .font(.headline)
                     Spacer()
                     Text("\(relatedNotes.count) 条")
                         .font(.caption)
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.textSecondary)
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
@@ -160,49 +137,42 @@ struct AIWritingAssistantView: View {
                             )
                         }
                         if relatedNotes.isEmpty {
-                            Text("输入主题后将自动检索相关笔记")
+                            Text(topic.isEmpty ? "暂无引用笔记" : "没有匹配的笔记")
                                 .font(.caption)
-                                .foregroundStyle(palette.textTertiary)
+                                .foregroundStyle(palette.textSecondary)
                                 .padding(.vertical, 20)
                                 .frame(maxWidth: .infinity)
                         }
                     }
                 }
-                .frame(maxHeight: 240)
+                .frame(maxHeight: .infinity)
             }
 
             // 生成按钮
             Button {
                 Task { await generate() }
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     if isGenerating {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "wand.and.stars")
                     }
                     Text(isGenerating ? "生成中..." : "开始生成")
-                        .fontWeight(.medium)
+                        .fontWeight(.semibold)
                 }
                 .frame(maxWidth: .infinity)
             }
-            .flatActionButton(.accent, height: 32)
-            .controlSize(.large)
+            .buttonStyle(TactileButtonStyle(isAccent: true, cornerRadius: 8, minHeight: 36))
             .disabled(isGenerating || topic.isEmpty || relatedNotes.isEmpty)
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(palette.error)
-            }
         }
-        .padding(20)
-        .background(palette.surface.opacity(0.3))
+        .padding(16)
+        .background(palette.surface)
     }
 
     private var topicLabel: String {
         switch selectedGenre {
-        case .essay: return "围绕的主题（可选）"
+        case .essay: return "写作主题"
         case .article: return "文章主题"
         case .actions: return "关注的方向"
         case .review: return "书名"
@@ -226,13 +196,14 @@ struct AIWritingAssistantView: View {
                 Text("生成结果")
                     .font(.headline)
                 Spacer()
-                if !output.isEmpty {
+                if !output.isEmpty && !isGenerating {
                     Button {
                         copyToClipboard()
                     } label: {
                         Label("复制", systemImage: "doc.on.doc")
                     }
-                    .flatActionButton(height: 32)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                     .help("复制到剪贴板")
 
                     Menu {
@@ -259,6 +230,8 @@ struct AIWritingAssistantView: View {
                     } label: {
                         Label("更多", systemImage: "ellipsis.circle")
                     }
+                    .labelStyle(.iconOnly)
+                    .help("更多操作")
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .frame(width: 32)
@@ -275,7 +248,9 @@ struct AIWritingAssistantView: View {
                     } label: {
                         Label("导出", systemImage: "square.and.arrow.up")
                     }
-                    .flatActionButton(height: 32)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("导出 Markdown")
                 }
             }
             .padding(.horizontal, 20)
@@ -284,12 +259,13 @@ struct AIWritingAssistantView: View {
             Divider()
 
             ScrollView {
-                if output.isEmpty && !isGenerating {
-                    ContentUnavailableView(
-                        "等待生成",
-                        systemImage: "wand.and.stars",
-                        description: Text("输入主题，点击「开始生成」")
-                    )
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(palette.error)
+                        .textSelection(.enabled)
+                        .padding(20)
+                } else if output.isEmpty && !isGenerating {
+                    ContentUnavailableView("等待生成", systemImage: "wand.and.stars")
                 } else {
                     Text(output.isEmpty ? "正在生成..." : output)
                         .font(.system(size: 14))
@@ -329,7 +305,7 @@ struct AIWritingAssistantView: View {
             return
         }
         // 先用 embedding 找相关的 10 条
-        let allNotes = appVM.allNotes.filter { !$0.isDeleted }
+        let allNotes = appVM.allNotes.filter { !$0.isInTrash }
         let retriever = NoteRetriever(notes: allNotes)
         let semanticMatches = retriever.topK(query: query, k: 10).map(\.note)
         // 再补一个关键词匹配
@@ -349,54 +325,20 @@ struct AIWritingAssistantView: View {
     }
 
     private func generate() async {
-        guard !relatedNotes.isEmpty else { return }
-        guard let apiKey = KeychainService.loadAPIKey(for: currentProvider), !apiKey.isEmpty else {
-            errorMessage = "请先在设置中配置 \(currentProvider.label) API Key"
-            return
-        }
-
         errorMessage = nil
         output = ""
         isGenerating = true
         defer { isGenerating = false }
 
-        let context = relatedNotes.prefix(20).map { note -> String in
-            var line = "【\((note.book?.title ?? "未知") + (note.chapter.map { " · \($0)" } ?? ""))】\n\(note.highlight)"
-            if let u = note.userNote, !u.isEmpty {
-                line += "\n我的想法：\(u)"
-            }
-            return line
-        }.joined(separator: "\n\n")
-
-        let prompt = buildPrompt(notes: context)
-
-        let service = AIChatService(
-            provider: currentProvider,
-            apiKey: apiKey,
-            model: currentModel
-        )
-
         do {
-            var collected = ""
-            for try await chunk in service.askStream(input: prompt) {
-                collected += chunk
-                output = collected
+            let context = try AINoteContext.build(relatedNotes)
+            let service = try AIChatService.configured()
+            for try await chunk in service.askStream(input: buildPrompt(notes: context)) {
+                output += chunk
             }
         } catch {
+            output = ""
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private var currentProvider: AIProvider {
-        AIProvider(rawValue: aiProviderRaw) ?? .openAI
-    }
-
-    private var currentModel: String {
-        switch currentProvider {
-        case .openAI: return openAIModel
-        case .deepSeek: return deepSeekModel
-        case .glm: return glmModel
-        case .minimax, .aliyun, .doubao: return currentProvider.savedModel
         }
     }
 
@@ -577,7 +519,7 @@ struct AIWritingAssistantView: View {
         md += output
         md += "\n\n---\n\n"
         md += "## 参考笔记\n\n"
-        for (i, note) in relatedNotes.prefix(10).enumerated() {
+        for (i, note) in relatedNotes.filter({ !$0.isInTrash }).prefix(10).enumerated() {
             let book = note.book?.title ?? "未知"
             md += "[\(i + 1)] 《\(book)》\(note.chapter.map { " · \($0)" } ?? "")\n"
             md += "> \(note.highlight)\n\n"
@@ -625,7 +567,7 @@ struct RelatedNoteRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9))
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.textSecondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(note.book?.title ?? "未知书")
                             .font(.system(size: 11, weight: .semibold))
@@ -643,9 +585,6 @@ struct RelatedNoteRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(palette.surface.opacity(0.5))
-        )
+        .accessibilityValue(expanded ? "已展开" : "已折叠")
     }
 }
