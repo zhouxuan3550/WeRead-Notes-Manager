@@ -15,7 +15,8 @@ final class Book {
     var notes: [ReadingNote]
 
     // 保留原始关系供回收站恢复和彻底删除使用。
-    var activeNotes: [ReadingNote] { notes.filter { !$0.isInTrash } }
+    var isDemoOnly: Bool { !notes.isEmpty && notes.allSatisfy(\.isDemo) }
+    var activeNotes: [ReadingNote] { notes.filter { !$0.isInTrash && !$0.isDemo } }
 
     init(
         id: UUID = UUID(),
@@ -42,5 +43,6 @@ final class Book {
 
 extension ReadingNote {
     // SwiftData 保存后，同一上下文的 isDeleted 可能变回 false，需同时检查删除时间。
+    var isDemo: Bool { sourceHash.hasPrefix("sample-hash") || source == "sample" }
     var isInTrash: Bool { deletedAt != nil || isDeleted }
 }

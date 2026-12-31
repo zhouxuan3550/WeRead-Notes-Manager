@@ -15,6 +15,7 @@ struct ImportView: View {
     @State private var syncProgress: WeReadSyncProgress?
     @State private var syncTask: Task<Void, Never>?
     @State private var isDropTargeted = false
+    @AppStorage("autoOpenAfterImport") private var autoOpenAfterImport = true
     @AppStorage("autoSyncOnLaunch") private var autoSyncOnLaunch = false
     @AppStorage("skipDuplicates") private var skipDuplicates = true
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
@@ -406,9 +407,11 @@ struct ImportView: View {
                     skippedLowNoteBooks: summary.skippedLowNoteBooks
                 )
                 appVM.refreshBooks(context: modelContext)
-                appVM.selectedSidebarItem = .books
-                appVM.selectedBook = latestVisibleBook
-                appVM.selectedNote = nil
+                if autoOpenAfterImport, summary.notesCreated + summary.notesUpdated > 0, let book = latestVisibleBook {
+                    appVM.selectedSidebarItem = .books
+                    appVM.selectedBook = book
+                    appVM.selectedNote = nil
+                }
                 syncMessage = "同步完成。"
                 syncProgress = nil
                 syncTask = nil
@@ -471,9 +474,11 @@ struct ImportView: View {
                 skippedLowNoteBooks: summary.skippedLowNoteBooks
             )
             appVM.refreshBooks(context: modelContext)
-            appVM.selectedSidebarItem = .books
-            appVM.selectedBook = latestVisibleBook
-            appVM.selectedNote = nil
+            if autoOpenAfterImport, summary.notesCreated + summary.notesUpdated > 0, let book = latestVisibleBook {
+                appVM.selectedSidebarItem = .books
+                appVM.selectedBook = book
+                appVM.selectedNote = nil
+            }
         } catch {
             importResult = ImportResultSummary(
                 fileName: url.lastPathComponent,

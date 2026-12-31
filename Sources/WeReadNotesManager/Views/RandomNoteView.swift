@@ -72,6 +72,8 @@ struct RandomNoteView: View {
                 )
             }
         }
+        .onChange(of: currentNote?.id, initial: true) { _, _ in appVM.readingFocus = currentNote }
+        .onDisappear { appVM.readingFocus = nil }
         .onAppear {
             if currentNote == nil {
                 currentNote = appVM.randomNote()
@@ -84,6 +86,9 @@ struct RandomNoteView: View {
             Text("随机笔记")
                 .font(.system(size: 18, weight: .semibold))
             Spacer()
+            if let currentNote {
+                Button("问 AI", systemImage: "sparkles") { appVM.assistant.start(notes: [currentNote]) }.flatActionButton(height: 32)
+            }
             Button {
                 currentNote = appVM.randomNote()
             } label: {

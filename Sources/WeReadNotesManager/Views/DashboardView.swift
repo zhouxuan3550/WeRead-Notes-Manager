@@ -25,6 +25,7 @@ struct DashboardView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     today
+                    if !appVM.allNotes.isEmpty { DailyInsightStrip() }
                     recentShelf
                     library
                 }
@@ -35,14 +36,18 @@ struct DashboardView: View {
             }
         }
         .foregroundStyle(palette.textPrimary)
+        .onChange(of: appVM.booksVersion, initial: true) { _, _ in appVM.plan.prepare(appVM.dueNotes) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in appVM.plan.prepare(appVM.dueNotes) }
     }
 
     private var today: some View {
-        let notes = appVM.reviewRecommendedNotes()
-        let count = appVM.dueNotes.count
+        let plan = appVM.plan
+        let excluded = plan.state.hidden.union(plan.state.mastered)
+        let notes = appVM.reviewRecommendedNotes().filter { !excluded.contains($0.id) }
+        let count = plan.remaining(appVM.dueNotes).count
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("今日温故").font(.system(size: 22, weight: .semibold))
+                Text("今日阅读").font(.system(size: 22, weight: .semibold))
                 Text(Date.now, format: .dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN")))
                     .font(.callout).foregroundStyle(palette.textSecondary)
                 Spacer()
@@ -56,7 +61,7 @@ struct DashboardView: View {
                 }
             }
             if !notes.isEmpty {
-                let note = notes[selection % notes.count]
+                let note = notes[(selection + Calendar.current.ordinality(of: .day, in: .era, for: .now)!) % notes.count]
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 16) {
                         Button { appVM.selectedNote = note } label: {
@@ -68,9 +73,10 @@ struct DashboardView: View {
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).help("阅读全文")
                         if let thought = note.userNote, !thought.isEmpty {
-                            Text(thought).font(.body).lineLimit(2).lineSpacing(4)
+                            Text("当时的我 · " + thought).font(.body).lineLimit(2).lineSpacing(4)
                                 .foregroundStyle(palette.textSecondary)
                         }
+                        ReflectionEditor(note: note).id(note.id)
                         HStack(spacing: 10) {
                             if let book = note.book {
                                 Button {
@@ -99,12 +105,12 @@ struct DashboardView: View {
                     }.padding(.vertical, 4)
                     Divider()
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("待复习").font(.callout).foregroundStyle(palette.textSecondary)
+                        Text("本轮剩余").font(.callout).foregroundStyle(palette.textSecondary)
                         Text(count.formatted()).font(.system(size: 30, weight: .semibold, design: .rounded))
                         Button { appVM.selectedSidebarItem = .todayReview } label: {
-                            Label("开始复习", systemImage: "play.fill")
+                            Label(count == 0 ? "复习记录" : "开始复习", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
-                        }.flatActionButton(.accent).disabled(count == 0)
+                        }.flatActionButton(.accent)
                     }
                     .frame(width: 128, alignment: .leading)
                 }
@@ -113,6 +119,8 @@ struct DashboardView: View {
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2).fill(palette.accent).frame(width: 3).padding(.vertical, 23)
                 }
+            } else if !appVM.allNotes.isEmpty {
+                Button("查看复习计划") { appVM.selectedSidebarItem = .todayReview }
             } else {
                 Button("导入第一条书摘", action: onImport).flatActionButton(.accent)
             }
@@ -120,10 +128,13 @@ struct DashboardView: View {
     }
 
     private var recentShelf: some View {
-        let books = appVM.books.sorted { ($0.lastImportedAt ?? $0.updatedAt) > ($1.lastImportedAt ?? $1.updatedAt) }
+        let recent = appVM.plan.recent.compactMap { appVM.activeNoteMap[$0] }
+        var seen = Set<UUID>()
+        let visited = recent.compactMap(\.book).filter { seen.insert($0.id).inserted }
+        let books = visited.isEmpty ? appVM.books.sorted { ($0.lastImportedAt ?? $0.updatedAt) > ($1.lastImportedAt ?? $1.updatedAt) } : visited
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("最近阅读").font(.system(size: 17, weight: .semibold))
+                Text(visited.isEmpty ? "最近导入" : "最近阅读").font(.system(size: 17, weight: .semibold))
                 Spacer()
                 Button { appVM.selectedSidebarItem = .books } label: {
                     HStack(spacing: 4) {
@@ -137,7 +148,7 @@ struct DashboardView: View {
                     ForEach(books.prefix(14)) { book in
                         Button {
                             appVM.selectedBook = book
-                            appVM.selectedNote = nil
+                            appVM.selectedNote = recent.first { $0.book?.id == book.id }
                             appVM.selectedSidebarItem = .books
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {

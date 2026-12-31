@@ -207,7 +207,7 @@ struct TopicClustersView: View {
     }
 
     private func generateClusters() async {
-        guard let apiKey = currentAPIKey, !apiKey.isEmpty else {
+        guard let apiKey = currentAPIKey, AIProvider.selected == .ollama || !apiKey.isEmpty else {
             errorMessage = "请先在设置中配置 AI API Key（用于主题命名）"
             return
         }

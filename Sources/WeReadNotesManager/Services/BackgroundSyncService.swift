@@ -21,7 +21,8 @@ final class BackgroundSyncService {
 
     /// 安装后台同步：在 App 启动后调用一次。
     func install(container: ModelContainer, context: ModelContext) {
-        scheduleNextSync()
+        if UserDefaults.standard.bool(forKey: "syncReminder") { scheduleNextSync() }
+        else { cancelReminder() }
     }
 
     /// 立即触发同步（在 UI 已经启动完成后调用）。
@@ -53,6 +54,10 @@ final class BackgroundSyncService {
     }
 
     /// 调度下一次"提醒用户同步"的本地通知。
+    func cancelReminder() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.reminderID])
+    }
+
     func scheduleNextSync() {
         let center = UNUserNotificationCenter.current()
         
@@ -69,12 +74,12 @@ final class BackgroundSyncService {
                             if granted {
                                 self.scheduleDailyReminder()
                             } else {
-                                Self.logger.info("用户未授权通知，跳过后台提醒")
+                                UserDefaults.standard.set(false, forKey: "syncReminder")
                             }
                         }
                     }
                 case .denied:
-                    Self.logger.info("用户已拒绝通知权限，跳过后台提醒")
+                    UserDefaults.standard.set(false, forKey: "syncReminder")
                 @unknown default:
                     break
                 }
@@ -83,12 +88,13 @@ final class BackgroundSyncService {
     }
 
     private func scheduleDailyReminder() {
+        guard UserDefaults.standard.bool(forKey: "syncReminder") else { return }
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.reminderID])
 
         let content = UNMutableNotificationContent()
         content.title = "微信读书同步提醒"
-        content.body = "点击让 树懒书摘 拉取最新的划线和想法。"
+        content.body = "打开树懒书摘，在首页同步最新的划线和想法。"
         content.sound = .default
 
         var trigger = DateComponents()

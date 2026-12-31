@@ -12,6 +12,8 @@ struct QuickCaptureView: View {
     @State private var selectedBookID: UUID?
     @State private var newBookTitle: String = ""
     @State private var showNewBookField: Bool = false
+    @State private var saving = false
+    @State private var bookQuery = ""
     @State private var savedFeedback: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -31,7 +33,7 @@ struct QuickCaptureView: View {
                         .font(.system(size: 12))
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(!canSave)
+                .disabled(!canSave || saving)
             }
             .padding(.horizontal, 14)
             .padding(.top, 12)
@@ -52,18 +54,16 @@ struct QuickCaptureView: View {
                         .font(.system(size: 11))
                         .buttonStyle(.plain)
                     } else {
+                        TextField("搜索书名或作者", text: $bookQuery).frame(width: 135)
                         Picker("书", selection: $selectedBookID) {
                             Text("选择书籍...").tag(UUID?.none)
-                            ForEach(books.prefix(20)) { book in
+                            ForEach(books.filter { !$0.isDemoOnly && (bookQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(bookQuery) || ($0.author ?? "").localizedCaseInsensitiveContains(bookQuery)) }) { book in
                                 Text(book.title).tag(Optional(book.id))
                             }
-                            Divider()
-                            Button("新建书...") {
-                                showNewBookField = true
-                            }
-                            .tag(UUID?.none)
+
                         }
-                        .labelsHidden()
+                        .labelsHidden().frame(maxWidth: 150).onChange(of: bookQuery) { selectedBookID = nil }
+                        Button("新建书") { showNewBookField = true; selectedBookID = nil }
                     }
                 }
 
@@ -101,12 +101,13 @@ struct QuickCaptureView: View {
                 if let savedFeedback {
                     Text(savedFeedback)
                         .font(.system(size: 11))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(saving ? Color.green : Color.red)
                 }
             }
             .padding(14)
         }
         .frame(width: 440, height: 360)
+        .disabled(saving)
         .onReceive(shortcutObserver) { notification in
             // Shortcuts / Siri 触发：预填内容
             if let content = notification.userInfo?["content"] as? String, !content.isEmpty {
@@ -117,48 +118,30 @@ struct QuickCaptureView: View {
 
     private var canSave: Bool {
         let textOK = !highlight.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let bookOK = selectedBookID != nil || !newBookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let bookOK = showNewBookField ? !newBookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : selectedBookID != nil
         return textOK && bookOK
     }
 
     private func saveAndDismiss() {
-        // 1. 确定书
-        let book: Book?
-        if showNewBookField {
-            let title = newBookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { return }
-            let new = Book(title: title, author: nil)
-            modelContext.insert(new)
-            book = new
-        } else {
-            guard let id = selectedBookID else { return }
-            book = books.first { $0.id == id }
-        }
-
-        guard let targetBook = book else { return }
-
-        // 2. 创建笔记
-        let highlightText = highlight.trimmingCharacters(in: .whitespacesAndNewlines)
-        let userText = userNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        let chapterText = chapter.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let note = ReadingNote(
-            book: targetBook,
-            chapter: chapterText.isEmpty ? nil : chapterText,
-            highlight: highlightText,
-            userNote: userText.isEmpty ? nil : userText,
-            location: nil,
-            source: "quick_capture",
-            sourceHash: "qc-\(UUID().uuidString)"
-        )
-        targetBook.notes.append(note)
-        targetBook.updatedAt = Date()
-
-        SafePersistence.save(modelContext, label: "quickCapture")
-
-        savedFeedback = "已保存到 《\(targetBook.title)》"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            dismiss()
+        guard canSave, !saving else { return }
+        let book = books.first { $0.id == selectedBookID }
+        guard showNewBookField || book != nil else { savedFeedback = "请重新选择书籍"; return }
+        saving = true
+        do {
+            let target = try NotebookEdits.capture(book: showNewBookField ? nil : book,
+                newTitle: newBookTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                highlight: highlight.trimmingCharacters(in: .whitespacesAndNewlines),
+                thought: userNote.trimmingCharacters(in: .whitespacesAndNewlines),
+                chapter: chapter.trimmingCharacters(in: .whitespacesAndNewlines),
+                context: modelContext) { try modelContext.save() }
+            savedFeedback = "已保存到《\(target.title)》"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                highlight = ""; userNote = ""; chapter = ""; saving = false; savedFeedback = nil
+                dismiss()
+            }
+        } catch {
+            saving = false
+            savedFeedback = "保存失败，请重试：" + error.localizedDescription
         }
     }
 }

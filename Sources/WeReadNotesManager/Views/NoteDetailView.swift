@@ -7,6 +7,7 @@ struct NoteDetailView: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.modelContext) private var modelContext
     @Environment(\.themePalette) private var palette
+    @State private var editFailure: String?
     @State private var isEditing = false
     @State private var editHighlight = ""
     @State private var editUserNote = ""
@@ -14,9 +15,14 @@ struct NoteDetailView: View {
     @State private var editLocation = ""
     @State private var exportError: String?
     @State private var statusMessage: String?
-    @State private var showAskAI = false
     @State private var showWritingCard = false
     @State private var showDeleteConfirmation = false
+    @AppStorage("reader.size") private var size = 19.0
+    @AppStorage("reader.width") private var width = 800.0
+    @AppStorage("reader.spacing") private var spacing = 8.0
+    @AppStorage("reader.paragraph") private var paragraph = 12.0
+    @AppStorage("reader.serif") private var serif = true
+    @State private var typeSettings = false
     @State private var copiedQuote = false
 
     var body: some View {
@@ -29,21 +35,19 @@ struct NoteDetailView: View {
                     highlightSection
                     userNoteSection
                     Divider()
-                    metadataAndTagsSection
+                    if !appVM.focusMode { metadataAndTagsSection }
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 28)
-                .frame(maxWidth: 800)
+                .frame(maxWidth: width)
                 .frame(maxWidth: .infinity, alignment: .top)
+                .background { ReadingAnchor(id:note.id) }
             }
             .id(note.id)
         }
         .tint(palette.accent)
         .sheet(isPresented: $isEditing) {
             editSheet
-        }
-        .sheet(isPresented: $showAskAI) {
-            AskAIView(note: note)
         }
         .sheet(isPresented: $showWritingCard) {
             WritingCardGeneratorView(note: note)
@@ -100,7 +104,7 @@ struct NoteDetailView: View {
         let next = index.flatMap { $0 + 1 < notes.count ? notes[$0 + 1] : nil }
         return HStack(spacing: 10) {
             Button(action: returnToBook) {
-                Label("返回本书", systemImage: "chevron.left")
+                Label(appVM.selectedSidebarItem == .books ? "返回本书" : "返回", systemImage: "chevron.left")
             }
             .keyboardShortcut("[", modifiers: [.command])
             Divider().frame(height: 16)
@@ -159,6 +163,20 @@ struct NoteDetailView: View {
                     .font(.callout.weight(.medium))
                     .foregroundStyle(palette.accent)
                 Spacer()
+                Button("专注阅读",systemImage:appVM.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                    appVM.focusMode.toggle()
+                }.keyboardShortcut("f",modifiers:[.command,.shift]).help(appVM.focusMode ? "退出专注" : "专注阅读").labelStyle(.iconOnly)
+                Button("对照阅读",systemImage:"macwindow.on.rectangle") { compare() }.labelStyle(.iconOnly).help("在独立窗口对照")
+                Button("阅读排版",systemImage:"textformat.size") { typeSettings.toggle() }.labelStyle(.iconOnly).help("阅读排版")
+                    .popover(isPresented:$typeSettings) {
+                        Grid(alignment:.leading,verticalSpacing:12) {
+                            GridRow { Text("字号"); Slider(value:$size,in:15...32,step:1) }
+                            GridRow { Text("行距"); Slider(value:$spacing,in:2...20,step:1) }
+                            GridRow { Text("段距"); Slider(value:$paragraph,in:0...32,step:1) }
+                            GridRow { Text("宽度"); Slider(value:$width,in:480...1200,step:20) }
+                            Toggle("衬线字体",isOn:$serif)
+                        }.padding().frame(width:260)
+                    }
                 Button {
                     let pb = NSPasteboard.general
                     pb.clearContents()
@@ -176,27 +194,39 @@ struct NoteDetailView: View {
                 .buttonStyle(.plain)
                 .help("复制原文")
             }
-            Text(note.highlight)
-                .font(.system(size: 19, design: .serif))
-                .lineSpacing(8)
-                .foregroundStyle(palette.textPrimary)
-                .textSelection(.enabled)
+            SelectableExcerpt(note: note, size: size, spacing: spacing, paragraph: paragraph, serif: serif)
+                .draggable(note.id.uuidString)
         }
+    }
+
+    private func compare() {
+        let content = ScrollView {
+            VStack(alignment:.leading, spacing:18) {
+                Text(note.book?.title ?? "书摘").font(.headline)
+                Text(note.highlight).font(.system(size:size,design:serif ? .serif : .default)).lineSpacing(spacing)
+                if let thought = note.userNote { Divider(); Text(thought).foregroundStyle(.secondary) }
+            }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(28)
+        }.frame(minWidth:340,minHeight:300)
+        let window = NSWindow(contentViewController:NSHostingController(rootView:content))
+        window.title = note.book?.title ?? "对照阅读"
+        window.setContentSize(NSSize(width:540,height:640))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
     }
 
     @ViewBuilder
     private var userNoteSection: some View {
         if let thought = note.userNote, !thought.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Label("我的想法", systemImage: "bubble.left")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(palette.accent)
-                Text(thought)
-                    .font(.system(size: 15))
-                    .lineSpacing(6)
-                    .foregroundStyle(palette.textPrimary)
-                    .textSelection(.enabled)
+                let blocks = thought.components(separatedBy:"\n\n")
+                ForEach(blocks.indices,id:\.self) { i in
+                    let ai = blocks[i].hasPrefix("AI · ")
+                    Text(ai ? "AI 解读" : "我的想法").font(.callout.bold()).foregroundStyle(palette.accent)
+                    Text(ai ? String(blocks[i].dropFirst(5)) : blocks[i])
+                        .font(.system(size:15)).lineSpacing(6).textSelection(.enabled)
+                }
             }
+            .simultaneousGesture(TapGesture(count:2).onEnded { startEditing() })
             .padding(.leading, 16)
             .overlay(alignment: .leading) {
                 Rectangle().fill(palette.accent.opacity(0.5)).frame(width: 2)
@@ -276,7 +306,7 @@ struct NoteDetailView: View {
                 Label("编辑", systemImage: "pencil")
             }
             Button {
-                showAskAI = true
+                appVM.assistant.start(notes: [note])
             } label: {
                 Label("问 AI", systemImage: "sparkles")
             }
@@ -369,6 +399,7 @@ struct NoteDetailView: View {
     }
 
     private func startEditing() {
+        editFailure = nil
         editHighlight = note.highlight
         editUserNote = note.userNote ?? ""
         editChapter = note.chapter ?? ""
@@ -396,7 +427,8 @@ struct NoteDetailView: View {
     }
 
     private func returnToBook() {
-        if let book = note.book {
+        if appVM.selectedSidebarItem != .books { appVM.selectedBook = nil }
+        else if let book = note.book {
             appVM.selectedBook = book
             appVM.selectedSidebarItem = .books
         }
@@ -411,6 +443,7 @@ struct NoteDetailView: View {
 
     private var editSheet: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let editFailure { Text(editFailure).foregroundStyle(.red).lineLimit(2) }
             Text("编辑笔记与划线")
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(palette.textPrimary)
@@ -453,6 +486,7 @@ struct NoteDetailView: View {
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
                 Button("保存修改") {
+                    let old = (note.highlight, note.userNote, note.chapter, note.location, note.updatedAt)
                     note.highlight = editHighlight.trimmingCharacters(in: .whitespaces)
                     let un = editUserNote.trimmingCharacters(in: .whitespaces)
                     note.userNote = un.isEmpty ? nil : un
@@ -461,7 +495,15 @@ struct NoteDetailView: View {
                     let loc = editLocation.trimmingCharacters(in: .whitespaces)
                     note.location = loc.isEmpty ? nil : loc
                     note.updatedAt = Date()
-                    isEditing = false
+                    do {
+                        try modelContext.save()
+                        appVM.noteChanged()
+                        NotificationCenter.default.post(name: .libraryContentChanged, object: nil)
+                        isEditing = false
+                    } catch {
+                        (note.highlight, note.userNote, note.chapter, note.location, note.updatedAt) = old
+                        editFailure = error.localizedDescription
+                    }
                 }
                 .flatActionButton(.accent, height: 32)
                 .disabled(editHighlight.trimmingCharacters(in: .whitespaces).isEmpty)

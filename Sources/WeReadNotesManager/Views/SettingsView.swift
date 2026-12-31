@@ -34,6 +34,7 @@ struct SettingsView: View {
     @AppStorage("skipDuplicates") private var skipDuplicates = true
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
     @AppStorage("minNotesPerImportedBook") private var minNotesPerImportedBook = 5
+    @AppStorage("syncReminder") private var syncReminder = false
     @AppStorage("autoOpenAfterImport") private var autoOpenAfterImport = true
     @AppStorage("autoSyncOnLaunch") private var autoSyncOnLaunch = false
     @AppStorage("autoBackupEnabled") private var autoBackupEnabled = true
@@ -45,6 +46,7 @@ struct SettingsView: View {
     @AppStorage("glmModel") private var glmModel = AIProvider.glm.defaultModel
     @AppStorage("minimaxModel") private var minimaxModel = AIProvider.minimax.defaultModel
     @AppStorage("aliyunModel") private var aliyunModel = AIProvider.aliyun.defaultModel
+    @AppStorage("ollamaModel") private var ollamaModel = AIProvider.ollama.defaultModel
     @AppStorage("doubaoModel") private var doubaoModel = AIProvider.doubao.defaultModel
 
     @State private var selectedTab: SettingsTab = .sync
@@ -100,6 +102,9 @@ struct SettingsView: View {
         }
         .frame(minWidth: 680, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.background)
+        .onChange(of: appVM.showAISettings, initial: true) { _, show in
+            if show { selectedTab = .ai; appVM.showAISettings = false }
+        }
         .alert("替换 iCloud 上已有的快照？", isPresented: Binding(
             get: { pendingRevision != nil }, set: { if !$0 { pendingRevision = nil } }
         ), presenting: pendingRevision) { revision in
@@ -219,6 +224,11 @@ struct SettingsView: View {
                 }
             }
 
+            Toggle("每天 21:00 提醒我同步微信读书", isOn: $syncReminder)
+                .onChange(of: syncReminder) { _, enabled in
+                    if enabled { BackgroundSyncService.shared.scheduleNextSync() }
+                    else { BackgroundSyncService.shared.cancelReminder() }
+                }
             sectionHeader("文件与外部书摘导入")
 
             settingsGroup {
@@ -227,7 +237,7 @@ struct SettingsView: View {
                     subtitle: "支持导入 Markdown、TXT 及微信读书应用直接导出的文本笔记文件"
                 ) {
                     Button {
-                        appVM.selectedSidebarItem = .dashboard
+                        appVM.showImportPanel = true
                     } label: {
                         Label("前往导入面板", systemImage: "square.and.arrow.down")
                     }
@@ -340,7 +350,26 @@ struct SettingsView: View {
                 .padding(.vertical, 14)
             }
 
-            sectionHeader("\(selectedAIProvider.label) 模型与密钥配置")
+            sectionHeader("模型配置")
+            if selectedAIProvider == .ollama {
+                settingsGroup {
+                    settingsRow(title: "本机 Ollama", subtitle: "127.0.0.1:11434 · 使用已下载的本地模型，无需 API Key") {
+                        TextField(AIProvider.ollama.defaultModel, text: $ollamaModel)
+                            .frame(width: 180)
+                    }
+                }
+            } else {
+                cloudModelControls
+            }
+            sectionHeader("用量与隐私")
+            settingsGroup {
+                AssistantPreferences(provider: selectedAIProvider).id(selectedAIProvider)
+            }
+        }
+    }
+
+    private var cloudModelControls: some View {
+        Group {
 
             settingsGroup {
                 settingsRow(
@@ -887,6 +916,7 @@ struct SettingsView: View {
                 case .glm: return glmModel
                 case .minimax: return minimaxModel
                 case .aliyun: return aliyunModel
+                case .ollama: return ollamaModel
                 case .doubao: return doubaoModel
                 }
             },
@@ -897,6 +927,7 @@ struct SettingsView: View {
                 case .glm: glmModel = value
                 case .minimax: minimaxModel = value
                 case .aliyun: aliyunModel = value
+                case .ollama: ollamaModel = value
                 case .doubao: doubaoModel = value
                 }
             }

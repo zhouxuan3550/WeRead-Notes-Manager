@@ -47,6 +47,8 @@ struct NoteListView: View {
                                 if !isMultiSelectMode { appVM.selectedNote = note }
                             })
                             .contextMenu {
+                                AssistantActions(actions: [.ask, .explain, .counter, .links], notes: [note])
+                                Divider()
                                 Button(note.isFavorite ? "取消收藏" : "收藏") {
                                     appVM.toggleFavorite(note)
                                 }
@@ -117,6 +119,13 @@ struct NoteListView: View {
                         .foregroundStyle(palette.textSecondary)
                 }
                 Spacer()
+                if appVM.selectedSidebarItem == .favorites {
+                    Menu {
+                        let scope = appVM.filteredNotes.filter { selectedIDs.isEmpty || selectedIDs.contains($0.id) }
+                        AssistantActions(actions: [.organize, .repeatIdeas, .topics], notes: scope, title: "收藏")
+                    } label: { Label("整理收藏", systemImage: "sparkles") }
+                    .fixedSize().disabled(noteCount == 0)
+                }
                 Picker("类型", selection: Binding(
                     get: { appVM.noteKindFilter },
                     set: { appVM.noteKindFilter = $0 }
@@ -126,7 +135,8 @@ struct NoteListView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(width: 92)
+                .labelsHidden().help("类型")
+                .frame(width: 96)
 
                 Picker("排序", selection: Binding(
                     get: { appVM.noteSortMode },
@@ -137,6 +147,7 @@ struct NoteListView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden().help("排序")
                 .frame(width: 108)
 
                 Button {

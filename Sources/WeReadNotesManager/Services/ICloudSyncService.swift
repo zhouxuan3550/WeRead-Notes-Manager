@@ -228,6 +228,9 @@ struct LibraryCloudSnapshot: Codable {
             guard var candidate = local[note.id] ?? byHash[note.sourceHash],
                   matched.insert(candidate.id).inserted else { return false }
             candidate.id = note.id
+            guard candidate.userNote == note.userNote || note.userNote?.isEmpty != false ||
+                    candidate.userNote?.contains(note.userNote ?? "") == true else { return false }
+            guard (candidate.lastReviewedAt ?? .distantPast) >= (note.lastReviewedAt ?? .distantPast) else { return false }
             return candidate.updatedAt > note.updatedAt || candidate == note
         }
     }
@@ -356,7 +359,11 @@ actor CloudSnapshotImportActor {
             for cloudNote in cloudBook.notes {
                 let note: ReadingNote
                 if let existing = byID[cloudNote.id] ?? byHash[cloudNote.sourceHash] {
-                    guard !existing.isInTrash, cloudNote.updatedAt > existing.updatedAt else { continue }
+                    guard !existing.isInTrash else { continue }
+                    if cloudNote.updatedAt <= existing.updatedAt {
+                        if mergeIndependentFields(cloudNote, into: existing) { notesUpdated += 1 }
+                        continue
+                    }
                     if byHash[existing.sourceHash] === existing { byHash[existing.sourceHash] = nil }
                     note = existing
                     notesUpdated += 1
@@ -417,7 +424,32 @@ actor CloudSnapshotImportActor {
         return book
     }
 
+    // 旧版快照没有独立的批注时间。保留双方不同的批注，不能让一次复习清掉正文。
+    private func mergeIndependentFields(_ remote: CloudNote, into note: ReadingNote) -> Bool {
+        var changed = false
+        if let other = remote.userNote, !other.isEmpty {
+            let local = note.userNote ?? ""
+            if !local.contains(other) {
+                note.userNote = local.isEmpty || other.contains(local) ? other : local + "\n\n" + other
+                changed = true
+            }
+        }
+        if (remote.lastReviewedAt ?? .distantPast) > (note.lastReviewedAt ?? .distantPast) {
+            note.reviewCount = max(note.reviewCount, remote.reviewCount)
+            note.lastReviewedAt = remote.lastReviewedAt
+            note.isReviewed = remote.isReviewed
+            note.intervalDays = remote.intervalDays
+            note.easeFactor = remote.easeFactor
+            note.nextReviewAt = remote.nextReviewAt
+            note.repetitions = remote.repetitions
+            changed = true
+        }
+        if changed { note.updatedAt = max(note.updatedAt, remote.updatedAt, Date()) }
+        return changed
+    }
+
     private func apply(_ cloudNote: CloudNote, to note: ReadingNote, book: Book) {
+        let local = CloudNote(note: note)
         note.book = book
         note.chapter = cloudNote.chapter
         note.highlight = cloudNote.highlight
@@ -439,6 +471,7 @@ actor CloudSnapshotImportActor {
         note.intervalDays = cloudNote.intervalDays
         note.repetitions = cloudNote.repetitions
         note.nextReviewAt = cloudNote.nextReviewAt
+        _ = mergeIndependentFields(local, into: note)
     }
 
     private func bookKey(title: String, author: String?) -> String {

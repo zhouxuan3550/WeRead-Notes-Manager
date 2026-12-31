@@ -55,7 +55,7 @@ struct BookSummaryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("AI 总结 · 《\(book.title)》")
                     .font(.system(size: 16, weight: .semibold))
-                Text("基于你的 \(book.notes.filter { !$0.isInTrash }.count) 条笔记")
+                Text("基于你的 \(book.activeNotes.count) 条笔记")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -76,7 +76,7 @@ struct BookSummaryView: View {
                 Label(isGenerating ? "生成中..." : "生成总结", systemImage: "sparkles")
             }
             .flatActionButton(.accent, height: 32)
-            .disabled(isGenerating || !book.notes.contains { !$0.isInTrash })
+            .disabled(isGenerating || book.activeNotes.isEmpty)
 
             Button {
                 saveAndDismiss()
@@ -224,7 +224,7 @@ struct BookSummaryView: View {
     }
 
     private func buildContext() -> String {
-        let liveNotes = book.notes.filter { !$0.isInTrash }
+        let liveNotes = book.activeNotes
         let byChapter = Dictionary(grouping: liveNotes) { $0.chapter ?? "未分章" }
         var sections: [String] = []
         for (chapter, notes) in byChapter.sorted(by: { $0.key < $1.key }) {

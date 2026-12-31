@@ -125,6 +125,11 @@ struct ExportDocumentBuilder {
     var customTemplate: String
     var baseFilename: String
 
+    static func word(_ markdown: String) throws -> Data {
+        try ExportDocumentBuilder(notes: [], format: .docx, template: .cleanArchive,
+                                  customTemplate: "", baseFilename: "draft").renderDOCX(from: markdown)
+    }
+
     func build() throws -> ExportPackage {
         let data: Data
         switch format {

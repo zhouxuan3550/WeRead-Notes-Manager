@@ -19,30 +19,27 @@ struct LiquidGlassSidebar: View {
                         sidebarItem(.dashboard)
                         sidebarItem(.allNotes)
                         sidebarItem(.books)
+                        sidebarItem(.favorites)
+                        sidebarItem(.tags)
                     }
-
                     sidebarGroup("温故") {
                         sidebarItem(.todayReview)
-                        sidebarItem(.randomNotes)
-                        sidebarItem(.favorites)
-                        sidebarItem(.unreviewed)
-                    }
-
-                    sidebarGroup("创作") {
-                        sidebarItem(.askAI)
-                        sidebarItem(.writingAssistant)
-                        sidebarItem(.writingCards)
+                        sidebarItem(.timeline)
                         sidebarItem(.readingReport)
                     }
-                    sidebarGroup("管理") {
-                        sidebarItem(.tags)
-                        sidebarItem(.syncHistory)
+                    sidebarGroup("创作") {
+                        sidebarItem(.writingAssistant)
+                        sidebarItem(.writingCards)
+                        sidebarItem(.knowledgeGraph)
                     }
                     DisclosureGroup(isExpanded: $discoveryExpanded) {
+                        sidebarItem(.askAI)
+                        sidebarItem(.randomNotes)
+                        sidebarItem(.unreviewed)
                         sidebarItem(.topicClusters)
-                        sidebarItem(.knowledgeGraph)
+                        sidebarItem(.syncHistory)
                     } label: {
-                        Text("探索").font(.callout).foregroundStyle(palette.textSecondary)
+                        Text("更多").font(.callout).foregroundStyle(palette.textSecondary)
                     }
                     .padding(.horizontal, 12)
                 }
@@ -64,7 +61,7 @@ struct LiquidGlassSidebar: View {
 
     private var topSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 7) {
                 SidebarBrandLogo()
                     .frame(width: 44, height: 44)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -83,8 +80,19 @@ struct LiquidGlassSidebar: View {
                         .foregroundStyle(palette.textTertiary)
                         .tracking(0)
                 }
+                Spacer(minLength: 0)
+                Button { appVM.assistant.toggle(appVM) } label: {
+                    Image(systemName: "sparkles").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 28, height: 30)
+                        .background(appVM.assistant.visible ? palette.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("阅读助手 (⌘J)").accessibilityLabel("阅读助手")
+                .keyboardShortcut("j", modifiers: .command)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 14)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
 

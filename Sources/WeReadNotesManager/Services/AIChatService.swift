@@ -7,6 +7,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
     case minimax
     case aliyun
     case doubao
+    case ollama
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .minimax: return "MiniMax"
         case .aliyun: return "阿里云"
         case .doubao: return "豆包"
+        case .ollama: return "Ollama"
         }
     }
 
@@ -29,6 +31,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .minimax: return "MiniMax-M3"
         case .aliyun: return "qwen-plus"
         case .doubao: return "doubao-seed-1-6-flash"
+        case .ollama: return "gemma4:31b"
         }
     }
 
@@ -40,6 +43,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .minimax: return "MiniMax API Key"
         case .aliyun: return "阿里云百炼 API Key"
         case .doubao: return "火山方舟 / 豆包 API Key"
+        case .ollama: return "本机模型无需密钥"
         }
     }
 
@@ -51,6 +55,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .minimax: return "minimaxModel"
         case .aliyun: return "aliyunModel"
         case .doubao: return "doubaoModel"
+        case .ollama: return "ollamaModel"
         }
     }
 
@@ -66,6 +71,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
             return "https://api.minimax.io/v1/chat/completions"
         case .aliyun:
             return "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        case .ollama: return "http://127.0.0.1:11434/v1/chat/completions"
         case .doubao:
             return "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
         }
@@ -92,7 +98,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
 enum AINoteContext {
     static func build(_ notes: [ReadingNote]) throws -> String {
         let parts = notes.compactMap { note -> String? in
-            guard !note.isInTrash else { return nil }
+            guard !note.isInTrash, !note.isDemo else { return nil }
             let chapter = note.chapter.map { " · \($0)" } ?? ""
             var text = "【\(note.book?.title ?? "未知")\(chapter)】\n\(note.highlight)"
             if let thought = note.userNote, !thought.isEmpty {
@@ -117,6 +123,9 @@ struct AIChatService {
         let raw = defaults.string(forKey: AIProvider.selectionKey) ?? AIProvider.openAI.rawValue
         guard let provider = AIProvider(rawValue: raw) else {
             throw AIChatServiceError.requestFailed("请在设置中重新选择 AI 供应商。")
+        }
+        if provider == .ollama {
+            return Self(provider: provider, apiKey: "", model: provider.model(in: defaults))
         }
         guard let key = loadKey(provider)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             throw AIChatServiceError.requestFailed("请先在设置中配置 \(provider.label) API Key。")
@@ -184,18 +193,25 @@ struct AIChatService {
     func askStream(input: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                var ticket: AIUsageMeter.Ticket?
+                var output = ""
+                var parser = AIChatResponseParser()
                 do {
+                    try Task.checkCancellation()
                     guard let url = URL(string: provider.endpoint) else {
                         throw AIChatServiceError.invalidURL
                     }
 
                     let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !key.isEmpty else { throw AITaskError.noAPIKey }
+                    guard provider == .ollama || !key.isEmpty else { throw AITaskError.noAPIKey }
                     let model = self.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if provider == .ollama && model.lowercased().hasSuffix("cloud") {
+                        throw AIChatServiceError.requestFailed("请选择已下载的 Ollama 本地模型。")
+                    }
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
-                    request.timeoutInterval = 75
-                    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                    request.timeoutInterval = provider == .ollama ? 240 : 75
+                    if provider != .ollama { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.httpBody = try JSONSerialization.data(withJSONObject: [
                         "model": model.isEmpty ? provider.defaultModel : model,
@@ -210,10 +226,12 @@ struct AIChatService {
                             ]
                         ],
                         "temperature": 0.7,
+                        "max_tokens": AIUsageMeter.outputLimit,
                         "stream": true
                     ])
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    ticket = try await AIUsageMeter.shared.reserve(input, provider: provider)
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: NoAIRedirect())
                     if let httpResponse = response as? HTTPURLResponse, !(200..<300).contains(httpResponse.statusCode) {
                         var errorData = Data()
                         for try await byte in bytes.prefix(16_384) { errorData.append(byte) }
@@ -221,17 +239,22 @@ struct AIChatService {
                         throw AIChatServiceError.requestFailed(message)
                     }
 
-                    var parser = AIChatResponseParser()
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
-                        if let delta = try parser.consume(line) { continuation.yield(delta) }
+                        if let delta = try parser.consume(line) { output += delta; continuation.yield(delta) }
                         if parser.done { break }
                     }
                     try Task.checkCancellation()
                     try parser.validateCompletion()
+                    if let ticket { await AIUsageMeter.shared.finish(ticket, output: output, reported: parser.tokens) }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    if let ticket { await AIUsageMeter.shared.finish(ticket, output: output, reported: parser.tokens) }
+                    if provider == .ollama, error is URLError, !Task.isCancelled {
+                        continuation.finish(throwing: AIChatServiceError.requestFailed("无法连接本机 Ollama，请确认服务已启动并检查模型名。"))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
                 }
             }
 
@@ -242,7 +265,15 @@ struct AIChatService {
     }
 }
 
+private final class NoAIRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 struct AIChatResponseParser {
+    private(set) var tokens: Int?
     private(set) var done = false
     private var stopped = false
     private var hasText = false
@@ -272,6 +303,7 @@ struct AIChatResponseParser {
         if let message = Self.errorMessage(from: json) {
             throw AIChatServiceError.requestFailed(message)
         }
+        if let usage = json["usage"] as? [String: Any], let total = usage["total_tokens"] as? Int, total > 0 { tokens = total }
         guard let choices = json["choices"] as? [[String: Any]] else {
             if json["usage"] != nil { return nil }
             throw AIChatServiceError.invalidResponse

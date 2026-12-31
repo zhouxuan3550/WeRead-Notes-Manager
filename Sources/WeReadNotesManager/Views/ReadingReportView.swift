@@ -6,12 +6,21 @@ struct ReadingReportView: View {
     var body: some View {
         let books = reportBooks
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack {
+                    header
+                    Spacer()
+                    Button("分析阅读轨迹", systemImage: "sparkles") {
+                        let sorted = appVM.allNotes.sorted { ($0.createdAt ?? $0.importedAt) < ($1.createdAt ?? $1.importedAt) }
+                        appVM.assistant.start(.report, notes: sorted, title: "阅读轨迹 · 全库统计与摘录")
+                    }.flatActionButton(height: 32).disabled(books.isEmpty)
+                }
                 if books.isEmpty {
                     ContentUnavailableView("还没有可生成报告的书", systemImage: "doc.text.magnifyingglass")
                         .frame(maxWidth: .infinity, minHeight: 280)
                 } else {
+                    PeriodReport()
+                    Divider()
                     ForEach(books) { book in
                         BookReportCard(report: ReadingInsightService.bookReport(for: book))
                     }

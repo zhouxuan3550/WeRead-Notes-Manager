@@ -39,6 +39,7 @@ final class SmartCache<Key: Hashable, Value> {
 
     private func write(_ key: Key, value: Value) {
         queue.async(flags: .barrier) {
+            if self.storage.count >= 1 { self.storage.removeAll(keepingCapacity: true) }
             self.storage[key] = value
         }
     }

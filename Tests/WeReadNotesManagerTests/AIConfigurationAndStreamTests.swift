@@ -9,6 +9,13 @@ final class AIConfigurationAndStreamTests: XCTestCase {
         for provider in AIProvider.allCases {
             defaults.set(provider.rawValue, forKey: "aiProvider")
             defaults.set("  \(provider.rawValue)-custom\n", forKey: provider.modelDefaultsKey)
+            if provider == .ollama {
+                let service = try AIChatService.configured(defaults: defaults) { _ in XCTFail("本地模型不应读取密钥"); return nil }
+                XCTAssertTrue(service.apiKey.isEmpty)
+                XCTAssertEqual(service.model, "ollama-custom")
+                XCTAssertEqual(URL(string: service.provider.endpoint)?.host, "127.0.0.1")
+                continue
+            }
             let service = try AIChatService.configured(defaults: defaults) { "  test-\($0.rawValue)\n" }
             XCTAssertEqual(service.provider, provider)
             XCTAssertEqual(service.apiKey, "test-\(provider.rawValue)")

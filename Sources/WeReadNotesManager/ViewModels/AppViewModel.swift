@@ -13,11 +13,26 @@ final class AppViewModel {
             if selectedSidebarItem != .allNotes { searchThoughtsOnly = false }
         }
     }
+    let plan = DailyPlan.shared
+    var focusMode = false
+    let assistant = ReadingAssistant()
+    var readingFocus: ReadingNote?
+    var showAISettings = false
     var searchThoughtsOnly = false
     var selectedBook: Book?
-    var selectedNote: ReadingNote?
+    var selectedNote: ReadingNote? {
+        didSet {
+            guard let selectedNote else { return }
+            plan.visit(selectedNote)
+            if let book = selectedNote.book, selectedSidebarItem == .books {
+                UserDefaults.standard.set(selectedNote.id.uuidString,forKey:"bookReaderPosition.\(book.id.uuidString)")
+            }
+        }
+    }
     var searchText: String = ""
     var books: [Book] = []
+    var showImportPanel = false
+    func noteChanged() { invalidateNotesCaches() }
     var noteKindFilter: NoteKindFilter = .all
     var noteSortMode: NoteSortMode = .createdDescending
     var syncState = SyncState()
@@ -29,10 +44,18 @@ final class AppViewModel {
     // - 输入变化 → key 变化 → 自动失效
     // - 相同 key → 直接返回缓存（O(1)）
 
-    private var booksVersion: Int = 0
+    private(set) var booksVersion: Int = 0
 
     @ObservationIgnored
     private let notesCache = SmartCache<Int, [ReadingNote]>()
+
+    @ObservationIgnored
+    private let noteLookup = SmartCache<Int, [UUID: ReadingNote]>()
+    var activeNoteMap: [UUID: ReadingNote] {
+        noteLookup.get(booksVersion) {
+            Dictionary(allNotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
 
     @ObservationIgnored
     private let statsCache = SmartCache<Int, LibraryStats>()
@@ -59,13 +82,13 @@ final class AppViewModel {
     // MARK: - Books Lifecycle
 
     func updateBooks(_ newBooks: [Book]) {
-        books = newBooks
+        books = newBooks.filter { !$0.isDemoOnly }
         booksVersion &+= 1
     }
 
     func refreshBooks(context: ModelContext) {
         let descriptor = FetchDescriptor<Book>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
-        books = SafePersistence.fetch(context, descriptor, label: "refreshBooks")
+        books = SafePersistence.fetch(context, descriptor, label: "refreshBooks").filter { !$0.isDemoOnly }
         booksVersion &+= 1
     }
 
@@ -74,7 +97,7 @@ final class AppViewModel {
     var allNotes: [ReadingNote] {
         notesCache.get(booksVersion) {
             Perf.measure("allNotes") {
-                books.flatMap { $0.notes }.filter { !$0.isInTrash }
+                books.flatMap { $0.notes }.filter { !$0.isInTrash && !$0.isDemo }
             }
         }
     }
@@ -122,7 +145,7 @@ final class AppViewModel {
                     base = Array(allNotes.shuffled().prefix(10))
                 case .books:
                     base = selectedBook?.activeNotes ?? allNotes
-                case .dashboard, .readingReport, .syncHistory, .settings,
+                case .dashboard, .timeline, .readingReport, .syncHistory, .settings,
                      .tags, .topicClusters, .knowledgeGraph, .writingCards,
                      .askAI, .writingAssistant, .trash, .none:
                     base = []
@@ -206,7 +229,7 @@ final class AppViewModel {
     private func applyLowNoteBookFilter(_ books: [Book], isEnabled: Bool, minNotesPerBook: Int) -> [Book] {
         guard isEnabled, minNotesPerBook > 1 else { return books }
         return books.filter { book in
-            (book.lastImportedAt == nil && book.notes.isEmpty) || book.notes.lazy.filter { !$0.isInTrash }.count >= minNotesPerBook
+            book.lastImportedAt == nil || book.notes.lazy.filter { !$0.isInTrash }.count >= minNotesPerBook
         }
     }
 
@@ -576,21 +599,6 @@ final class AppViewModel {
         allNotes.randomElement()
     }
 
-    func seedIfEmpty(context: ModelContext) {
-        let descriptor = FetchDescriptor<Book>()
-        guard (try? context.fetchCount(descriptor)) == 0,
-              !UserDefaults.standard.bool(forKey: "libraryDidSeed") else { return }
-
-        let samples = SampleData.createSampleBooks()
-        for book in samples {
-            context.insert(book)
-        }
-        if SafePersistence.save(context, label: "seedIfEmpty") {
-            UserDefaults.standard.set(true, forKey: "libraryDidSeed")
-        }
-        booksVersion &+= 1
-    }
-
     // MARK: - Data Management
 
     func exportAllAsMarkdown(context: ModelContext) -> String {
@@ -609,7 +617,7 @@ final class AppViewModel {
         booksVersion &+= 1
     }
 
-    /// 笔记级别失效：数量/统计/推荐排序变；search index 不变（文本不变）。
+    /// 文本、统计和推荐缓存共用书库版本，保存后一起失效。
     private func invalidateNotesCaches() {
         invalidateAllCaches()
     }
@@ -620,7 +628,7 @@ final class AppViewModel {
         var unreviewedCount = 0
 
         for book in books {
-            for note in book.notes where !note.isInTrash {
+            for note in book.notes where !note.isInTrash && !note.isDemo {
                 noteCount += 1
                 if note.userNote?.isEmpty == false {
                     thoughtCount += 1

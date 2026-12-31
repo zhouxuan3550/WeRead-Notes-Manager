@@ -51,6 +51,10 @@ struct CrossNoteAskView: View {
                 .foregroundStyle(palette.textPrimary, palette.accent)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            Button("多轮对话", systemImage: "text.bubble") {
+                appVM.assistant.start(notes: selectedNotes.isEmpty ? (selectedBook?.activeNotes ?? []) : selectedNotes,
+                                      title: selectedBook?.title ?? "跨书问答", question: question)
+            }.flatActionButton(height: 30).disabled(isProcessing || availableNotes.isEmpty)
             if isProcessing {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -81,7 +85,7 @@ struct CrossNoteAskView: View {
                     Text("全部书籍").tag(Book?.none)
                     if !allBooks.isEmpty {
                         Divider()
-                        ForEach(allBooks) { book in
+                        ForEach(allBooks.filter { !$0.isDemoOnly }) { book in
                             Text(book.title).tag(book as Book?)
                         }
                     }
@@ -269,7 +273,7 @@ struct CrossNoteAskView: View {
     }
 
     private var availableNotes: [ReadingNote] {
-        (selectedBook?.notes ?? appVM.allNotes).filter { !$0.isInTrash }
+        (selectedBook?.activeNotes ?? appVM.allNotes).filter { !$0.isInTrash }
     }
 
     private var selectedNotes: [ReadingNote] {
@@ -297,6 +301,7 @@ struct CrossNoteAskView: View {
                 var text = ""
                 for try await delta in service.askStream(input: prompt) {
                     text += delta
+                resultText = text
                 }
                 resultText = text
             } catch {
@@ -321,13 +326,12 @@ struct CrossNoteAskView: View {
 
         do {
             let service = try AIChatService.configured()
-            let retriever = NoteRetriever(notes: notesArray)
-            let context = retriever.contextString(for: question, k: 8)
-            let top = retriever.topK(query: question, k: 8)
-            var citationMap: [Int: ReadingNote] = [:]
-            for (index, pair) in top.enumerated() {
-                citationMap[index + 1] = pair.note
-            }
+            let top = try await LibrarySearch.matches(notesArray, query: question, limit: 8)
+            guard !top.isEmpty else { errorMessage = "所选笔记里没有匹配内容，请调整问题或选取范围。"; return }
+            let context = try top.enumerated().map { i, note in
+                "[片段 \(i+1)] " + (try AINoteContext.build([note]))
+            }.joined(separator: "\n\n")
+            let citationMap = Dictionary(uniqueKeysWithValues: top.enumerated().map { ($0.offset + 1, $0.element) })
             var text = ""
             for try await delta in service.askWithContext(question: question, context: context) {
                 text += delta

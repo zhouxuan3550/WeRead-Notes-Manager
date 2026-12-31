@@ -3,14 +3,14 @@ import SwiftUI
 
 // MARK: - 配额管理
 
-/// 追踪 AI 调用配额，用于 Free/Pro 分层。
+/// 旧任务执行器的独立次数限制。实际预算在统一请求入口结算。
 @MainActor
 final class AIQuotaTracker {
     @AppStorage("aiCallsToday") private var callsToday: Int = 0
     @AppStorage("aiCallsResetDate") private var resetDate: String = ""
     @AppStorage("isProUser") private var isProUser: Bool = false
 
-    var dailyLimit: Int = 10 // 免费层每日上限
+    var dailyLimit: Int = .max
 
     func consume(taskID: String) -> Bool {
         resetIfNeeded()

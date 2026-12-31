@@ -11,13 +11,23 @@ struct SearchCenterView: View {
     }
     @State private var onlyFavorites = false
 
+    @State private var semantic = false
+    @State private var searching = false
+    @State private var ranked: [ReadingNote] = []
+    private var queryID: String {
+        "\(appVM.booksVersion)-\(semantic)-\(selectedBookID?.uuidString ?? "")-\(onlyThoughts)-\(onlyFavorites)-\(selectedChapter)-\(appVM.searchText)"
+    }
+    private var useRanking: Bool { semantic && !appVM.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
-        let results = filteredResults
+        let results = useRanking ? ranked : candidates(query: appVM.searchText)
         VStack(spacing: 0) {
             header(resultCount: results.count)
             Divider().opacity(0.35)
 
-            if results.isEmpty {
+            if searching {
+                ProgressView("在本机查找相关书摘…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if results.isEmpty {
                 ContentUnavailableView {
                     Label(appVM.searchText.isEmpty ? "输入关键词开始搜索" : "没有匹配结果", systemImage: "magnifyingglass")
                 } description: {
@@ -48,7 +58,7 @@ struct SearchCenterView: View {
                                 SearchResultRow(note: note, query: appVM.searchText) {
                                     appVM.selectedBook = note.book
                                     appVM.selectedNote = note
-                                }
+                                }.draggable(note.id.uuidString)
                             }
                         } header: {
                             HStack {
@@ -66,8 +76,22 @@ struct SearchCenterView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .frame(minWidth: 680, minHeight: 560)
+        .frame(minWidth: 560, minHeight: 560)
         .background(palette.background)
+        .task(id: queryID) {
+            ranked = []
+            searching = useRanking
+            guard useRanking else { return }
+            defer { if !Task.isCancelled { searching = false } }
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+                let found = try await LibrarySearch.matches(candidates(query: ""), query: appVM.searchText, limit: 80)
+                try Task.checkCancellation()
+                ranked = found
+            } catch {
+                if !Task.isCancelled { ranked = candidates(query: appVM.searchText) }
+            }
+        }
     }
 
     private func header(resultCount: Int) -> some View {
@@ -78,6 +102,13 @@ struct SearchCenterView: View {
                     .foregroundStyle(palette.textPrimary, palette.accent)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                Toggle("语义搜索", isOn: $semantic).toggleStyle(.switch).controlSize(.small)
+                Button("问书摘", systemImage: "sparkles") {
+                    let scope = candidates(query: "")
+                    if scope.isEmpty { return }
+                    appVM.assistant.start(notes: scope.count == appVM.allNotes.count ? [] : scope,
+                                          title: "搜索范围", question: appVM.searchText)
+                }.flatActionButton(height: 30).disabled(searching || appVM.allNotes.isEmpty || ((selectedBookID != nil || selectedChapter != "全部" || onlyThoughts || onlyFavorites) && candidates(query: "").isEmpty))
                 Text("\(resultCount) 条结果")
                     .monospacedDigit()
                     .foregroundStyle(palette.textSecondary)
@@ -150,9 +181,9 @@ struct SearchCenterView: View {
         .padding(.vertical, 14)
     }
 
-    private var filteredResults: [ReadingNote] {
+    private func candidates(query: String) -> [ReadingNote] {
         appVM.searchNotes(
-            query: appVM.searchText,
+            query: query,
             bookID: selectedBookID,
             chapter: selectedChapter,
             onlyThoughts: onlyThoughts,
@@ -163,6 +194,13 @@ struct SearchCenterView: View {
     private func groupedResults(_ results: [ReadingNote]) -> [(book: Book, notes: [ReadingNote])] {
         let grouped = Dictionary(grouping: results) { note in
             note.book ?? Book(title: "未知书籍", author: nil)
+        }
+        if useRanking {
+            var seen = Set<UUID>()
+            return results.compactMap { note in
+                guard let book = note.book, seen.insert(book.id).inserted else { return nil }
+                return (book, grouped[book] ?? [])
+            }
         }
         return grouped
             .map { ($0.key, $0.value) }

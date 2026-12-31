@@ -37,14 +37,17 @@ enum KeychainService {
     }
 
     static func loadAPIKey(for provider: AIProvider) -> String? {
-        load(account: account(for: provider))
+        guard provider != .ollama else { return nil }
+        return load(account: account(for: provider))
     }
 
     static func saveAPIKey(_ value: String, for provider: AIProvider) throws {
+        guard provider != .ollama else { return }
         try save(value, account: account(for: provider))
     }
 
     static func deleteAPIKey(for provider: AIProvider) throws {
+        guard provider != .ollama else { return }
         try delete(account: account(for: provider))
     }
 
@@ -56,6 +59,7 @@ enum KeychainService {
         case .minimax: return minimaxAccount
         case .aliyun: return aliyunAccount
         case .doubao: return doubaoAccount
+        case .ollama: return "ollama"
         }
     }
 

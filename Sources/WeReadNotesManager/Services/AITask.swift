@@ -13,7 +13,7 @@ enum AITaskError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .quotaExceeded:
-            return "今日 AI 调用次数已达上限，升级 Pro 可无限使用。"
+            return "今日 AI 调用次数已达上限。"
         case .parsingFailed(let detail):
             return "AI 返回解析失败：\(detail)"
         case .noAPIKey:

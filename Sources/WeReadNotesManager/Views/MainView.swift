@@ -5,6 +5,8 @@ struct MainView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Book.updatedAt, order: .reverse) private var books: [Book]
     @State private var appVM = AppViewModel()
+    @State private var commands = false
+    @State private var columns = NavigationSplitViewVisibility.all
     @State private var showImport = false
     @State private var showExport = false
     @State private var showOCR = false
@@ -19,18 +21,25 @@ struct MainView: View {
     private var modelContainer: ModelContainer { modelContext.container }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 260)
         } detail: {
-            WorkbenchPanel {
-                mainContent
+            AssistantWorkspace {
+                WorkbenchPanel { mainContent }
             }
         }
         .background(ThemeStore.shared.palette.background)
         .tint(ThemeStore.shared.palette.accent)
         .globalErrorBanner()
         .environment(appVM)
+        .onChange(of: appVM.focusMode) { _, focus in
+            columns = focus ? .detailOnly : .all
+            if focus { appVM.assistant.visible = false }
+        }
+        .onChange(of: appVM.selectedNote?.id) { _,id in if id == nil { appVM.focusMode = false } }
+        .background { Button("命令与搜索") { commands = true }.keyboardShortcut("k").hidden() }
+        .sheet(isPresented: $commands) { ReaderCommands().environment(appVM) }
         .sheet(isPresented: $showImport) {
             ImportView()
                 .frame(width: 600, height: 620)
@@ -63,6 +72,17 @@ struct MainView: View {
         } message: {
             Text(syncError ?? "")
         }
+        .task(id: appVM.booksVersion) {
+            do {
+                try await Task.sleep(for: .milliseconds(650))
+                var rows = [BookPassage]()
+                for (i,note) in appVM.allNotes.enumerated() {
+                    if i % 100 == 0 { try Task.checkCancellation(); await Task.yield() }
+                    if let row = BookPassage(note) { rows.append(row) }
+                }
+                await LibrarySearch.shared.prepare(rows)
+            } catch {}
+        }
         .task(id: autoBackupEnabled) {
             guard autoBackupEnabled else { return }
             while !Task.isCancelled {
@@ -71,9 +91,10 @@ struct MainView: View {
             }
         }
         .onAppear {
-            appVM.seedIfEmpty(context: modelContext)
             appVM.refreshBooks(context: modelContext)
             appVM.purgeExpiredNotes(context: modelContext)
+            appVM.assistant.load(context: modelContext)
+            appVM.assistant.daily(appVM, context: modelContext, automatic: true)
             BackgroundSyncService.shared.install(container: modelContainer, context: modelContext)
             uploadICloudSnapshotIfNeeded()
 
@@ -90,10 +111,17 @@ struct MainView: View {
                 syncWidgetData()
             }
         }
+        .onChange(of: appVM.showImportPanel) { _, show in
+            if show { showImport = true; appVM.showImportPanel = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryContentChanged)) { _ in
+            appVM.refreshBooks(context: modelContext)
+        }
+        .onDisappear { appVM.assistant.stop() }
         .onChange(of: books) { _, newBooks in
             appVM.updateBooks(newBooks)
             // 增量同步 Spotlight
-            Task { await SpotlightService.indexAll(books: newBooks) }
+            Task { await SpotlightService.indexAll(books: appVM.books) }
             // 同步 Widget 数据
             syncWidgetData()
         }
@@ -130,7 +158,13 @@ struct MainView: View {
 
     @ViewBuilder
     private var mainContent: some View {
-        if let note = appVM.selectedNote {
+        if appVM.selectedSidebarItem == .allNotes {
+            ZStack {
+                SearchCenterView().opacity(appVM.selectedNote == nil ? 1 : 0)
+                    .allowsHitTesting(appVM.selectedNote == nil).accessibilityHidden(appVM.selectedNote != nil)
+                if let note = appVM.selectedNote { NoteDetailView(note: note) }
+            }
+        } else if let note = appVM.selectedNote {
             NoteDetailView(note: note)
         } else if let book = appVM.selectedBook {
             BookNotesView(book: book)
@@ -162,6 +196,8 @@ struct MainView: View {
             SettingsView()
         case .todayReview:
             ReviewView()
+        case .timeline:
+            MemoryLane()
         case .randomNotes:
             RandomNoteView()
         case .readingReport:

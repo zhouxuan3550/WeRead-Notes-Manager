@@ -127,7 +127,7 @@ enum FeynmanService {
         provider: AIProvider = .selected
     ) async throws -> [FeynmanQuestion] {
         let apiKey = provider.savedAPIKey
-        guard !apiKey.isEmpty else {
+        guard provider == .ollama || !apiKey.isEmpty else {
             throw FeynmanError.noAPIKey
         }
 
@@ -156,7 +156,7 @@ enum FeynmanService {
         provider: AIProvider = .selected
     ) async throws -> [FeynmanQuestion] {
         let apiKey = provider.savedAPIKey
-        guard !apiKey.isEmpty else {
+        guard provider == .ollama || !apiKey.isEmpty else {
             throw FeynmanError.noAPIKey
         }
 
@@ -184,7 +184,7 @@ enum FeynmanService {
         provider: AIProvider = .selected
     ) async throws -> FeynmanEvaluation {
         let apiKey = provider.savedAPIKey
-        guard !apiKey.isEmpty else { throw FeynmanError.noAPIKey }
+        guard provider == .ollama || !apiKey.isEmpty else { throw FeynmanError.noAPIKey }
 
         let prompt = """
         请评估用户对以下题目的回答。

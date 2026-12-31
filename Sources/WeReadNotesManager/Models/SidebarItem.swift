@@ -4,6 +4,7 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
     case dashboard
     case allNotes
     case todayReview
+    case timeline
     case randomNotes
     case readingReport
     case favorites
@@ -23,9 +24,10 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .dashboard: return "今日温故"
+        case .dashboard: return "今日阅读"
         case .allNotes: return "全局搜索"
-        case .todayReview: return "沉浸复习"
+        case .todayReview: return "今日复习"
+        case .timeline: return "时光回顾"
         case .randomNotes: return "随机笔记"
         case .readingReport: return "阅读报告"
         case .favorites: return "我的收藏"
@@ -36,7 +38,7 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
         case .knowledgeGraph: return "知识图谱"
         case .writingCards: return "写作素材"
         case .askAI: return "AI 工作台"
-        case .writingAssistant: return "AI 写作"
+        case .writingAssistant: return "写作工作台"
         case .trash: return "回收站"
         case .syncHistory: return "同步历史"
         case .settings: return "设置"
@@ -48,6 +50,7 @@ enum SidebarItem: Hashable, CaseIterable, Identifiable {
         case .dashboard: return "house"
         case .allNotes: return "magnifyingglass"
         case .todayReview: return "rectangle.stack"
+        case .timeline: return "clock"
         case .randomNotes: return "shuffle"
         case .readingReport: return "doc.text.magnifyingglass"
         case .favorites: return "star"

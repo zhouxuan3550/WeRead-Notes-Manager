@@ -7,8 +7,6 @@ struct BookNotesView: View {
     @Environment(\.themePalette) private var palette
     @State private var selectedChapter = "全部"
     @State private var selectedNote: ReadingNote?
-    @State private var askAINote: ReadingNote?
-    @State private var aiTextRequest: AITextRequest?
     @State private var cardTemplate: ReadingCardTemplate = .dark
     @State private var exportError: String?
     @State private var showBookSummary = false
@@ -46,7 +44,9 @@ struct BookNotesView: View {
             }
             saveReadingPosition()
         }
-        .onChange(of: selectedNote?.id) { _, _ in
+        .onChange(of: selectedNote?.id, initial: true) { _, _ in
+            appVM.readingFocus = selectedNote
+            if let selectedNote { appVM.plan.visit(selectedNote) }
             saveReadingPosition()
         }
         .onChange(of: selectedNote?.isInTrash) { _, deleted in
@@ -54,12 +54,7 @@ struct BookNotesView: View {
             if filteredNotes.isEmpty { selectedChapter = "全部" }
             selectedNote = filteredNotes.first
         }
-        .sheet(item: $askAINote) { note in
-            if !note.isInTrash { AskAIView(note: note) }
-        }
-        .sheet(item: $aiTextRequest) { request in
-            AITextWorkbenchView(request: request)
-        }
+        .onDisappear { appVM.readingFocus = nil }
         .sheet(isPresented: $showBookSummary) {
             BookSummaryView(book: book)
         }
@@ -114,13 +109,14 @@ struct BookNotesView: View {
                 }
                 Button(selectedChapter == "全部" ? "总结全书核心要点" : "总结本章核心要点",
                        systemImage: "sparkles") {
-                    aiTextRequest = makeChapterSummaryRequest()
+                    appVM.assistant.start(.summary, notes: notes, title: selectedChapter == "全部" ? book.title : selectedChapter)
                 }
                 .disabled(notes.isEmpty)
                 Button("批量对比追问", systemImage: "text.bubble") {
-                    aiTextRequest = makeBatchQuestionRequest()
+                    appVM.assistant.start(.ask, notes: notes, title: book.title, question: "对比这些观点，指出共同问题和分歧。")
                 }
                 .disabled(notes.isEmpty)
+                AssistantActions(actions: [.map, .topics, .debate, .otherBooks], notes: book.activeNotes, title: book.title)
                 Button("生成全书深度报告", systemImage: "doc.text.image") {
                     showBookSummary = true
                 }
@@ -226,14 +222,16 @@ struct BookNotesView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(selectedNote?.id == note.id ? .isSelected : [])
+                                .draggable(note.id.uuidString)
                                 .contextMenu {
-                                    Button("问 AI") { askAINote = note }
+                                    AssistantActions(actions: [.ask, .explain, .links, .reflect], notes: [note])
                                     Button(note.isFavorite ? "取消收藏" : "收藏") { appVM.toggleFavorite(note) }
                                     Button("打开详情") {
                                         appVM.selectedNote = note
                                         appVM.selectedBook = book
                                     }
                                 }
+                                .modifier(HoverAsk(note: note))
                                 .id(note.id)
                             }
                         }
@@ -269,13 +267,9 @@ struct BookNotesView: View {
                         Text(note.chapter ?? "未分章")
                             .font(.callout)
                             .foregroundStyle(palette.textSecondary)
-                        Text(note.highlight)
-                            .font(.system(size: 16, design: .serif))
-                            .lineSpacing(6)
-                            .foregroundStyle(palette.textPrimary)
-                            .textSelection(.enabled)
+                        SelectableExcerpt(note: note, size: 16)
                         if let thought = note.userNote, !thought.isEmpty {
-                            Label("我的想法", systemImage: "bubble.left")
+                            Label(thought.contains("AI · ") ? "批注与 AI 解读" : "我的想法", systemImage: "bubble.left")
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(palette.accent)
                             Text(thought)
@@ -304,7 +298,7 @@ struct BookNotesView: View {
                     }
                     .flatActionButton(height: 32)
                     Button {
-                        askAINote = note
+                        appVM.assistant.start(notes: [note])
                     } label: {
                         Label("问 AI", systemImage: "sparkles")
                     }
@@ -421,25 +415,6 @@ struct BookNotesView: View {
         if let selectedNote {
             UserDefaults.standard.set(selectedNote.id.uuidString, forKey: readingPositionKey)
         }
-    }
-
-    private func makeChapterSummaryRequest() -> AITextRequest {
-        let title = selectedChapter == "全部" ? "总结《\(book.title)》" : "总结章节：\(selectedChapter)"
-        return AITextRequest(
-            title: title,
-            notes: filteredNotes,
-            defaultQuestion: selectedChapter == "全部"
-                ? "请基于这些书摘总结这本书的核心观点、反复出现的主题，以及我可能最应该复习的 5 个问题。"
-                : "请总结本章这些书摘的主线、关键洞见，并提出 5 个适合继续思考的问题。"
-        )
-    }
-
-    private func makeBatchQuestionRequest() -> AITextRequest {
-        AITextRequest(
-            title: "批量追问：\(selectedChapter == "全部" ? book.title : selectedChapter)",
-            notes: filteredNotes,
-            defaultQuestion: "请把这些书摘合并分析，找出它们之间的共同问题、矛盾点和可以延展成文章的 3 个主题。"
-        )
     }
 
 }

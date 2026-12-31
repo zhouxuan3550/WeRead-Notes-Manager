@@ -49,6 +49,8 @@ struct BookListView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
+                                AssistantActions(actions: [.ask, .summary, .topics, .map, .debate, .otherBooks], notes: book.activeNotes, title: book.title)
+                                Divider()
                                 Button("删除", role: .destructive) {
                                     pendingDeletion = book
                                 }
