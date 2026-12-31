@@ -11,6 +11,7 @@ struct ImportResult {
     let books: [ImportedBook]
     let notes: [ImportedNote]
     let failures: [ImportFailure]
+    var notice: String? = nil
 }
 
 struct ImportedBook {

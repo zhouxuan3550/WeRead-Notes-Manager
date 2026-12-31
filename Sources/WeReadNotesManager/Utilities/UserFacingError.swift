@@ -5,12 +5,12 @@ enum UserFacingError {
         let raw = error.localizedDescription
         let lowered = raw.lowercased()
 
-        if raw.contains("Skill 有新版本") || raw.contains("upgrade_url") || raw.contains("需要更新") {
-            return "\(context)失败：微信读书同步接口需要更新。请重新保存微信读书 API Key；如果仍失败，请到 GitHub Releases 下载最新版后再试。"
-        }
-
         if raw.contains("请先填写微信读书 API Key") || lowered.contains("missing api key") {
             return "\(context)失败：还没有配置微信读书 API Key。请打开导入与同步，粘贴并保存 wrk- 开头的 Key。"
+        }
+
+        if error is WeReadAPIError {
+            return "\(context)失败：\(raw)"
         }
 
         if lowered.contains("network") || lowered.contains("timed out") || lowered.contains("offline") {

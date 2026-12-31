@@ -255,14 +255,14 @@ struct SettingsView: View {
 
             settingsGroup {
                 settingsRow(
-                    title: "微信读书 API Key (wrk-Token / Cookie)",
+                    title: "微信读书 Skill API Key",
                     subtitle: "密钥将加密存储于系统钥匙串中，仅在发起云端同步时与微信读书交互"
                 ) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(weReadAPIKey.isEmpty ? palette.warning : palette.success)
                             .frame(width: 6, height: 6)
-                        Text(weReadAPIKey.isEmpty ? "未配置" : "已绑定")
+                        Text(weReadAPIKey.isEmpty ? "未配置" : "已保存")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(weReadAPIKey.isEmpty ? palette.warning : palette.textSecondary)
                     }
@@ -271,7 +271,7 @@ struct SettingsView: View {
                 rowDivider
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SecureField("wrk- 开头的 API Key 或 Cookie 凭据", text: $weReadAPIKey)
+                    SecureField("wrk- 开头的 API Key", text: $weReadAPIKey)
                         .textFieldStyle(.roundedBorder)
 
                     HStack(spacing: 8) {
@@ -315,14 +315,14 @@ struct SettingsView: View {
             settingsGroup {
                 settingsRow(
                     title: "如何获取微信读书凭据？",
-                    subtitle: "在电脑浏览器登录微信读书网页版（weread.qq.com），按 F12 打开开发者工具，在 Application -> Cookies 中复制 wr_skey 或网络请求头中的 wrk- Token，粘贴保存即可。"
+                    subtitle: "登录微信读书官方 Skill 页面，复制 wrk- 开头的 API Key，在上方粘贴并保存。"
                 ) {
                     Button {
-                        if let url = URL(string: "https://weread.qq.com") {
+                        if let url = URL(string: "https://weread.qq.com/r/weread-skills") {
                             NSWorkspace.shared.open(url)
                         }
                     } label: {
-                        Label("打开微信读书网页版", systemImage: "safari")
+                        Label("获取 API Key", systemImage: "safari")
                     }
                     .flatActionButton(height: 30)
                 }

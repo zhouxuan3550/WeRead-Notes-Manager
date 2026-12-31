@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v3.2/SlothBookNotes-3.2-arm64.dmg"><strong>下载 3.2 · Apple Silicon（M 系列）</strong></a>
+  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v3.2.1/SlothBookNotes-3.2.1-arm64.dmg"><strong>下载 3.2.1 · Apple Silicon（M 系列）</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v3.2/SlothBookNotes-3.2-x86_64.dmg"><strong>下载 3.2 · Intel</strong></a>
+  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/download/v3.2.1/SlothBookNotes-3.2.1-x86_64.dmg"><strong>下载 3.2.1 · Intel</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v3.2">更新说明与校验值</a>
+  <a href="https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v3.2.1">更新说明与校验值</a>
 </p>
 
 <picture>
@@ -60,11 +60,11 @@
 
 ## 第一次使用
 
-1. 在苹果菜单的「关于本机」查看芯片，[下载对应的 DMG](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v3.2)。升级前先备份书摘库，退出旧版，再将树懒书摘拖入「应用程序」。
-2. 在首页打开「导入文件」。可以用微信读书 Skill API Key 同步，也可以直接导入 TXT、普通文本或 Markdown 文件。读纸质书时，还能用「OCR 拍书页」识别图片。
+1. 在苹果菜单的「关于本机」查看芯片，[下载对应的 DMG](https://github.com/zhouxuan3550/WeRead-Notes-Manager/releases/tag/v3.2.1)。升级前先备份书摘库，退出旧版，再将树懒书摘拖入「应用程序」。
+2. 在首页打开「导入文件」。可以用[微信读书 Skill API Key](https://weread.qq.com/r/weread-skills) 同步，也可以直接导入 TXT、普通文本或 Markdown 文件。读纸质书时，还能用「OCR 拍书页」识别图片。
 3. 先搜一个你记得的词，或试试今天的 5 条复习。以后启动直接读本地书摘，需要更新时再点「同步」。
 
-> 3.2 使用本地临时签名（ad-hoc），尚未通过 Apple 公证。macOS 可能阻止首次打开。
+> 3.2.1 使用本地临时签名（ad-hoc），尚未通过 Apple 公证。macOS 可能阻止首次打开。
 
 ## 书摘和想法存在哪里？
 
@@ -89,11 +89,11 @@ swift run WeReadNotesManager
 项目提供了可复用的 DMG 打包脚本：
 
 ```bash
-scripts/package_dmg.sh 3.2 arm64
-scripts/package_dmg.sh 3.2 x86_64
+scripts/package_dmg.sh 3.2.1 arm64
+scripts/package_dmg.sh 3.2.1 x86_64
 ```
 
-生成的安装包会输出到 `dist/3.2/` 目录。同名文件已存在时会停止，避免覆盖以前的构建。
+生成的安装包会输出到 `dist/3.2.1/` 目录。同名文件已存在时会停止，避免覆盖以前的构建。
 
 </details>
 

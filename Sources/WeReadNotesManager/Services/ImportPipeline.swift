@@ -212,7 +212,7 @@ struct ImportWriter {
                 skippedBookCount: skippedBookCount,
                 minNotesPerBook: minNotesPerBook,
                 failures: result.failures
-            )
+            ) + (result.notice.map { "。\($0)" } ?? "")
         )
         if !digests.isEmpty { record.contentDigests = try JSONEncoder().encode(digests) }
         modelContext.insert(record)
