@@ -80,7 +80,7 @@ final class WeReadGatewayTests: XCTestCase {
             catch let error as WeReadAPIError {
                 let hint = UserFacingError.message(for:error,context:"同步微信读书")
                 XCTAssertFalse(hint.contains("API Key"))
-                XCTAssertEqual(hint.contains("检查树懒书摘更新"), body.contains("upgrade_info"))
+                XCTAssertEqual(hint.contains("要求升级"), body.contains("upgrade_info"))
             }
         }
     }

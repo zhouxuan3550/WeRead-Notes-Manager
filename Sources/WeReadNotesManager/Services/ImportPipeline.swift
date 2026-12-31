@@ -545,6 +545,7 @@ struct ImportCoordinator {
             }
         }
 
+        try Task.checkCancellation()
         guard let result = lastResult else {
             throw WeReadAPIError.invalidResponse
         }

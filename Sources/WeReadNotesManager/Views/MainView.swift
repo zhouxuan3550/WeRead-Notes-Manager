@@ -83,6 +83,19 @@ struct MainView: View {
                 await LibrarySearch.shared.prepare(rows)
             } catch {}
         }
+        .task(priority: .background) {
+            // 只为使用过微信读书同步的书库检查公开说明，不读取钥匙串或触发同步。
+            do {
+                try await Task.sleep(for: .seconds(8))
+                var query = FetchDescriptor<ImportRecord>(predicate: #Predicate { $0.source == "weread_skill" })
+                query.fetchLimit = 1
+                guard try !modelContext.fetch(query).isEmpty else { return }
+                while !Task.isCancelled {
+                    await WeReadSkillUpdates.shared.schedule()
+                    try await Task.sleep(for: .seconds(3600))
+                }
+            } catch { return }
+        }
         .task(id: autoBackupEnabled) {
             guard autoBackupEnabled else { return }
             while !Task.isCancelled {

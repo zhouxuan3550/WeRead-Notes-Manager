@@ -24,13 +24,19 @@ struct WeReadSyncProgress {
 
 struct WeReadAPIService {
     private let apiKey: String
-    private let skillVersion = "1.0.7"
-    private let gatewayURL = URL(string: "https://i.weread.qq.com/api/agent/gateway")!
+    private let updates: WeReadSkillUpdates?
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let transport: Transport
 
-    init(apiKey: String, transport: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
+    init(apiKey: String) {
+        self.init(apiKey: apiKey, updates: .shared) { request in
+            try await URLSession.shared.data(for: request, delegate: WeReadNoRedirect())
+        }
+    }
+
+    init(apiKey: String, updates: WeReadSkillUpdates? = nil, transport: @escaping Transport) {
+        self.updates = updates
         self.transport = transport
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -55,53 +61,9 @@ struct WeReadAPIService {
                     }
 
                     continuation.yield(.progress(WeReadSyncProgress(current: 0, total: 1, bookTitle: "正在读取笔记本...")))
-                    let notices = SyncNotices()
-                    let notebookBooks = try await self.fetchNotebookBooks(notices)
-                    var importedBooks: [String: ImportedBook] = [:]
-                    var importedNotes: [ImportedNote] = []
-                    var failures: [ImportFailure] = []
-
-                    if notebookBooks.isEmpty {
-                        continuation.yield(.progress(WeReadSyncProgress(current: 1, total: 1, bookTitle: "没有找到可同步的笔记")))
-                    }
-
-                    for (index, notebookBook) in notebookBooks.enumerated() {
-                        try Task.checkCancellation()
-                        continuation.yield(.progress(WeReadSyncProgress(
-                            current: index + 1,
-                            total: notebookBooks.count,
-                            bookTitle: "《\(notebookBook.title)》"
-                        )))
-
-                        let book = ImportedBook(
-                            title: notebookBook.title,
-                            author: notebookBook.author,
-                            coverURL: notebookBook.coverURL
-                        )
-                        importedBooks[self.bookKey(title: book.title, author: book.author)] = book
-
-                        do {
-                            let notes = try await self.fetchNotes(for: notebookBook, notices: notices)
-                            importedNotes.append(contentsOf: notes)
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch let error as WeReadAPIError where error.stopsSync {
-                            throw error
-                        } catch {
-                            failures.append(ImportFailure(
-                                lineNumber: nil,
-                                rawText: notebookBook.title,
-                                reason: "同步《\(notebookBook.title)》失败：\(error.localizedDescription)"
-                            ))
-                        }
-                    }
-
-                    continuation.yield(.completed(ImportResult(
-                        books: Array(importedBooks.values),
-                        notes: importedNotes,
-                        failures: failures,
-                        notice: await notices.message
-                    )))
+                    let result = try await fetchWithRecovery(continuation)
+                    try Task.checkCancellation()
+                    continuation.yield(.completed(result))
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish(throwing: CancellationError())
@@ -141,10 +103,99 @@ enum ImportStreamUpdate {
 }
 
 private extension WeReadAPIService {
+    typealias ProgressStream = AsyncThrowingStream<ImportStreamUpdate, Error>.Continuation
+
+    func fetchWithRecovery(_ continuation: ProgressStream) async throws -> ImportResult {
+        var version = await updates?.selected ?? WeReadSkillContract.bundled
+        await updates?.schedule()
+        // 每次只读尝试固定一个版本；只有完整结果才能到达 ImportCoordinator。
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            do {
+                let result = try await fetch(version: version, continuation: continuation)
+                if result.failures.isEmpty && !result.notes.isEmpty {
+                    await updates?.confirm(version)
+                }
+                if result.notice != nil { await updates?.schedule(force: true) }
+                return result
+            } catch let error as WeReadAPIError {
+                try Task.checkCancellation()
+                guard let updates else { throw error }
+                let alternative: String?
+                switch error {
+                case .upgradeRequired:
+                    alternative = await updates.recover(from: version, mandatory: true)
+                case .contractChanged:
+                    alternative = await updates.recover(from: version, mandatory: false)
+                case .invalidResponse:
+                    alternative = await updates.recover(from: version, mandatory: false, candidateOnly: true)
+                default: throw error
+                }
+                guard attempt == 0, let alternative else { throw error }
+                version = alternative
+                continuation.yield(.progress(WeReadSyncProgress(current: 0, total: 1, bookTitle: "正在切换兼容版本…")))
+            }
+        }
+        throw WeReadAPIError.invalidResponse
+    }
+
+    func fetch(version: String, continuation: ProgressStream) async throws -> ImportResult {
+        let notices = SyncNotices(version: version)
+        let notebookBooks = try await self.fetchNotebookBooks(notices)
+        var importedBooks: [String: ImportedBook] = [:]
+        var importedNotes: [ImportedNote] = []
+        var failures: [ImportFailure] = []
+
+        if notebookBooks.isEmpty {
+            continuation.yield(.progress(WeReadSyncProgress(current: 1, total: 1, bookTitle: "没有找到可同步的笔记")))
+        }
+
+        for (index, notebookBook) in notebookBooks.enumerated() {
+            try Task.checkCancellation()
+            continuation.yield(.progress(WeReadSyncProgress(
+                current: index + 1,
+                total: notebookBooks.count,
+                bookTitle: "《\(notebookBook.title)》"
+            )))
+
+            let book = ImportedBook(
+                title: notebookBook.title,
+                author: notebookBook.author,
+                coverURL: notebookBook.coverURL
+            )
+            importedBooks[self.bookKey(title: book.title, author: book.author)] = book
+
+            do {
+                let notes = try await self.fetchNotes(for: notebookBook, notices: notices)
+                importedNotes.append(contentsOf: notes)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as WeReadAPIError where error.stopsSync {
+                throw error
+            } catch {
+                failures.append(ImportFailure(
+                    lineNumber: nil,
+                    rawText: notebookBook.title,
+                    reason: "同步《\(notebookBook.title)》失败：\(error.localizedDescription)"
+                ))
+            }
+        }
+
+        try Task.checkCancellation()
+        return ImportResult(
+            books: Array(importedBooks.values),
+            notes: importedNotes,
+            failures: failures,
+            notice: await notices.message
+        )
+    }
+
     // 划线和想法并行请求，升级通知仅汇总到本轮同步的结果里。
     actor SyncNotices {
+        let version: String
+        init(version: String) { self.version = version }
         private(set) var message: String?
-        func recordUpgrade() { message = "微信读书同步接口有新版，可稍后检查树懒书摘更新。" }
+        func recordUpgrade() { message = "微信读书接口有新版，本次同步不受影响。" }
     }
 
     struct NotebookBook {
@@ -161,6 +212,7 @@ private extension WeReadAPIService {
     func fetchNotebookBooks(_ notices: SyncNotices) async throws -> [NotebookBook] {
         var books: [NotebookBook] = []
         var lastSort: Int?
+        var seen = Set<Int>()
 
         while true {
             var parameters: [String: Any] = ["count": 100]
@@ -170,21 +222,27 @@ private extension WeReadAPIService {
 
             let response = try await post(apiName: "/user/notebooks", parameters: parameters, notices: notices)
             let items = response["books"] as? [[String: Any]] ?? []
-            books.append(contentsOf: items.compactMap(parseNotebookBook))
+            for item in items {
+                guard let book = parseNotebookBook(item) else { throw WeReadAPIError.contractChanged }
+                books.append(book)
+            }
 
             try Task.checkCancellation()
 
-            let hasMore = intValue(response["hasMore"]) == 1
-            guard hasMore, let nextSort = items.compactMap({ intValue($0["sort"]) }).last else {
-                break
-            }
-            if nextSort == lastSort {
-                break
+            guard try morePages(response) else { break }
+            guard let nextSort = intValue(items.last?["sort"]), seen.insert(nextSort).inserted else {
+                throw WeReadAPIError.contractChanged
             }
             lastSort = nextSort
         }
 
         return books.filter { $0.noteCount > 0 || $0.reviewCount > 0 }
+    }
+
+    func morePages(_ response: [String: Any]) throws -> Bool {
+        guard let flag = response["hasMore"] else { return false }
+        guard let value = intValue(flag), value == 0 || value == 1 else { throw WeReadAPIError.contractChanged }
+        return value == 1
     }
 
     func fetchNotes(for book: NotebookBook, notices: SyncNotices) async throws -> [ImportedNote] {
@@ -200,8 +258,12 @@ private extension WeReadAPIService {
         let chapters = chapterMap(from: response["chapters"] as? [[String: Any]] ?? [])
         let items = response["updated"] as? [[String: Any]] ?? []
 
-        return items.compactMap { item in
-            guard let highlight = stringValue(item["markText"])?.trimmedNonEmpty else {
+        guard !items.isEmpty || notices.version == WeReadSkillContract.bundled else {
+            throw WeReadAPIError.contractChanged
+        }
+        return try items.compactMap { item in
+            guard let text = item["markText"] as? String else { throw WeReadAPIError.contractChanged }
+            guard let highlight = text.trimmedNonEmpty else {
                 return nil
             }
 
@@ -233,6 +295,7 @@ private extension WeReadAPIService {
 
         var notes: [ImportedNote] = []
         var synckey = 0
+        var seen: Set<Int> = [0]
 
         while true {
             let response = try await post(
@@ -242,9 +305,10 @@ private extension WeReadAPIService {
             )
 
             let wrappers = response["reviews"] as? [[String: Any]] ?? []
-            notes.append(contentsOf: wrappers.compactMap { wrapper in
+            notes.append(contentsOf: try wrappers.compactMap { wrapper in
                 guard let review = wrapper["review"] as? [String: Any],
-                      let content = stringValue(review["content"])?.trimmedNonEmpty else {
+                      let text = review["content"] as? String else { throw WeReadAPIError.contractChanged }
+                guard let content = text.trimmedNonEmpty else {
                     return nil
                 }
 
@@ -282,33 +346,47 @@ private extension WeReadAPIService {
 
             try Task.checkCancellation()
 
-            let hasMore = intValue(response["hasMore"]) == 1
-            guard hasMore, let nextSynckey = intValue(response["synckey"]), nextSynckey != synckey else {
-                break
+            guard try morePages(response) else { break }
+            guard let nextSynckey = intValue(response["synckey"]), seen.insert(nextSynckey).inserted else {
+                throw WeReadAPIError.contractChanged
             }
             synckey = nextSynckey
         }
 
+        guard !notes.isEmpty || notices.version == WeReadSkillContract.bundled else {
+            throw WeReadAPIError.contractChanged
+        }
         return notes
     }
 
     func post(apiName: String, parameters: [String: Any], notices: SyncNotices) async throws -> [String: Any] {
         var body = parameters
         body["api_name"] = apiName
-        body["skill_version"] = skillVersion
+        body["skill_version"] = notices.version
 
         let payload = try JSONSerialization.data(withJSONObject: body)
-        var request = URLRequest(url: gatewayURL)
+        var request = URLRequest(url: WeReadSkillContract.gateway)
         request.httpMethod = "POST"
         request.httpBody = payload
         request.timeoutInterval = 20
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await transport(request)
+        try Task.checkCancellation()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await transport(request)
+        } catch let error as URLError {
+            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+            throw WeReadAPIError.network
+        }
+        try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw WeReadAPIError.network }
         switch http.statusCode {
         case 401, 403: throw WeReadAPIError.unauthorized
+        case 400, 404, 405, 422: throw WeReadAPIError.contractChanged
+        case 426: throw WeReadAPIError.upgradeRequired
         case 429: throw WeReadAPIError.rateLimited
         case 200..<300: break
         default: throw WeReadAPIError.network
@@ -323,7 +401,7 @@ private extension WeReadAPIService {
                 if code == 401 || code == 403 { throw WeReadAPIError.unauthorized }
                 if code == 429 { throw WeReadAPIError.rateLimited }
                 let message = firstNonEmpty(stringValue(json["errmsg"]), stringValue(json["message"])) ?? ""
-                if message.contains("Skill 有新版本") || message.contains("upgrade_url") {
+                if code == 426 || message.contains("Skill 有新版本") || message.contains("upgrade_url") {
                     throw WeReadAPIError.upgradeRequired
                 }
                 let safe = message.replacingOccurrences(of: apiKey, with: "[已隐藏]")
@@ -342,13 +420,16 @@ private extension WeReadAPIService {
         }
         guard json[field] is [[String: Any]] else {
             if json[field] == nil, upgrade?.isEmpty == false { throw WeReadAPIError.upgradeRequired }
-            throw WeReadAPIError.invalidResponse
+            throw WeReadAPIError.contractChanged
         }
         if upgrade?.isEmpty == false { await notices.recordUpgrade() }
         return json
     }
 
     func parseNotebookBook(_ item: [String: Any]) -> NotebookBook? {
+        // 网关可能省略零值，但已提供的计数不应损坏，也不能缺少全部计数。
+        let counts = ["noteCount", "reviewCount", "bookmarkCount"].compactMap { item[$0] }
+        guard !counts.isEmpty, counts.allSatisfy({ (intValue($0) ?? -1) >= 0 }) else { return nil }
         let nestedBook = item["book"] as? [String: Any]
         guard let bookId = firstNonEmpty(stringValue(item["bookId"]), stringValue(nestedBook?["bookId"])),
               let title = firstNonEmpty(stringValue(nestedBook?["title"]), stringValue(item["title"])) else {
@@ -464,7 +545,7 @@ private extension WeReadAPIService {
         case let value as Int64:
             return String(value)
         case let value as Double:
-            return value.rounded() == value ? String(Int(value)) : String(value)
+            return Int(exactly: value).map { String($0) } ?? String(value)
         default:
             return nil
         }
@@ -477,7 +558,7 @@ private extension WeReadAPIService {
         case let value as Int64:
             return Int(value)
         case let value as Double:
-            return Int(value)
+            return Int(exactly: value)
         case let value as String:
             return Int(value)
         default:
@@ -490,6 +571,7 @@ enum WeReadAPIError: LocalizedError {
     case missingAPIKey
     case network
     case invalidResponse
+    case contractChanged
     case server(String)
     case upgradeRequired
     case unauthorized
@@ -497,7 +579,7 @@ enum WeReadAPIError: LocalizedError {
 
     var stopsSync: Bool {
         switch self {
-        case .missingAPIKey, .upgradeRequired, .unauthorized, .rateLimited: return true
+        case .missingAPIKey, .upgradeRequired, .unauthorized, .rateLimited, .contractChanged, .invalidResponse, .network: return true
         default: return false
         }
     }
@@ -507,13 +589,15 @@ enum WeReadAPIError: LocalizedError {
         case .missingAPIKey:
             return "请先填写微信读书 API Key。"
         case .network:
-            return "无法连接微信读书接口，请稍后重试。"
+            return "无法连接微信读书，请检查网络或稍后重试。"
         case .invalidResponse:
             return "微信读书接口返回了无法识别的数据。"
+        case .contractChanged:
+            return "微信读书返回的笔记格式或分页信息与当前版本不兼容，未写入本次数据。请稍后重试或检查树懒书摘更新。"
         case .server(let message):
             return message
         case .upgradeRequired:
-            return "微信读书只返回了升级要求，未提供笔记数据。请在设置中检查树懒书摘更新。"
+            return "微信读书要求升级同步接口，暂未找到可用的兼容版本。请稍后重试或在设置中检查树懒书摘更新。"
         case .unauthorized:
             return "微信读书未通过授权。请检查微信读书 Skill API Key 是否有效。"
         case .rateLimited:
