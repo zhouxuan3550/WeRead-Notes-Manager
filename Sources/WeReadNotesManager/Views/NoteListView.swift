@@ -6,55 +6,72 @@ struct NoteListView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.themePalette) private var palette
     @State private var showAddNote = false
-    @State private var isMultiSelectMode: Bool = false
-    @State private var selectedIDs: Set<UUID> = []
+    @State var isMultiSelectMode: Bool = false
+    @State var selectedIDs: Set<UUID> = []
+    @State private var practice: [UUID]?
+    @State private var anchor: UUID?
 
     var body: some View {
         let notes = appVM.filteredNotes
+        if let practice {
+            ReviewView(selection: practice, finish: { self.practice = nil })
+        } else {
+            noteList(notes)
+        }
+    }
+
+    private func noteList(_ notes: [ReadingNote]) -> some View {
         VStack(spacing: 0) {
             toolbar(noteCount: notes.count)
-            Divider()
-
-            if isMultiSelectMode && !selectedIDs.isEmpty {
-                BatchOperationToolbar(
-                    selectedNotes: notes.filter { selectedIDs.contains($0.id) }
-                ) {
-                    selectedIDs.removeAll()
-                    isMultiSelectMode = false
-                }
-            }
+            Divider().readingColumn()
 
             if notes.isEmpty {
-                EmptyStateView(
-                    title: emptyTitle,
-                    subtitle: emptyDescription,
-                    systemImage: emptyIcon,
-                    action: appVM.searchText.isEmpty
-                        ? EmptyStateView.Action(title: "打开书架", systemImage: "books.vertical") {
-                            appVM.selectedSidebarItem = .books
-                        }
-                        : EmptyStateView.Action(title: "清空搜索", systemImage: "xmark.circle") {
-                            appVM.searchText = ""
-                        }
-                )
+                VStack(spacing: 12) {
+                    ReadingEmpty(title: emptyTitle, icon: emptyIcon).frame(height: 130)
+                    if !appVM.searchText.isEmpty || appVM.noteKindFilter != .all {
+                        Button("清除筛选") { appVM.searchText = ""; appVM.noteKindFilter = .all }
+                    } else {
+                        Button("打开书架") { appVM.selectedSidebarItem = .books }
+                    }
+                }.flatActionButton().frame(maxHeight: .infinity)
             } else {
-                List(selection: isMultiSelectMode ? $selectedIDs : .constant(Set<UUID>())) {
+                List {
                     ForEach(notes) { note in
-                        NoteRow(note: note)
-                            .tag(note.id)
-                            .contentShape(Rectangle())
-                            .simultaneousGesture(TapGesture().onEnded {
-                                if !isMultiSelectMode { appVM.selectedNote = note }
-                            })
+                        Button {
+                            if isMultiSelectMode || NSEvent.modifierFlags.contains(.command) {
+                                isMultiSelectMode = true
+                                if NSEvent.modifierFlags.contains(.shift), let anchor,
+                                   let from = notes.firstIndex(where: { $0.id == anchor }),
+                                   let to = notes.firstIndex(where: { $0.id == note.id }) {
+                                    selectedIDs.formUnion(notes[min(from, to)...max(from, to)].map(\.id))
+                                } else {
+                                    anchor = note.id
+                                    if !selectedIDs.insert(note.id).inserted { selectedIDs.remove(note.id) }
+                                }
+                            } else { appVM.openNote(note, in: notes) }
+                        } label: {
+                            HStack {
+                                if isMultiSelectMode {
+                                    Image(systemName: selectedIDs.contains(note.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(palette.accent).accessibilityHidden(true)
+                                }
+                                NoteRow(note: note)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .accessibilityAddTraits(selectedIDs.contains(note.id) ? .isSelected : [])
+                            .readingColumn()
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                             .contextMenu {
                                 AssistantActions(actions: [.ask, .explain, .counter, .links], notes: [note])
                                 Divider()
                                 Button(note.isFavorite ? "取消收藏" : "收藏") {
                                     appVM.toggleFavorite(note)
                                 }
-                                Button("标记已复习") {
+                                Button("标记为已复习") {
                                     appVM.markReviewed(note)
-                                }
+                                }.disabled(note.isReviewed && !SpacedRepetitionService.currentState(of: note).isDue)
                                 Divider()
                                 Button("删除", role: .destructive) {
                                     appVM.deleteNote(note, context: modelContext)
@@ -62,9 +79,19 @@ struct NoteListView: View {
                             }
                     }
                 }
-                .listStyle(.inset)
+                .listStyle(.plain).scrollContentBackground(.hidden)
+            }
+            if isMultiSelectMode {
+                let selected = notes.filter { selectedIDs.contains($0.id) }
+                Divider().readingColumn()
+                BatchOperationToolbar(selectedNotes: selected, onClear: { selectedIDs.removeAll(); anchor = nil }, start: {
+                    practice = selected.map(\.id)
+                    selectedIDs.removeAll(); anchor = nil
+                    isMultiSelectMode = false
+                }).readingColumn()
             }
         }
+        .onChange(of: appVM.selectedSidebarItem) { selectedIDs.removeAll(); anchor = nil; isMultiSelectMode = false; practice = nil }
         .sheet(isPresented: $showAddNote) {
             if let book = appVM.selectedBook ?? appVM.books.first {
                 AddNoteSheet(book: book)
@@ -72,17 +99,8 @@ struct NoteListView: View {
         }
     }
 
-    private func noteSelection(notes: [ReadingNote]) -> Binding<UUID?> {
-        Binding(
-            get: { appVM.selectedNote?.id },
-            set: { newID in
-                appVM.selectedNote = notes.first { $0.id == newID }
-            }
-        )
-    }
-
     private var emptyTitle: String {
-        if !appVM.searchText.isEmpty { return "未找到匹配笔记" }
+        if !appVM.searchText.isEmpty || appVM.noteKindFilter != .all { return "未找到匹配笔记" }
         switch appVM.selectedSidebarItem {
         case .favorites: return "暂无收藏"
         case .unreviewed: return "所有笔记都已复习"
@@ -98,122 +116,37 @@ struct NoteListView: View {
         }
     }
 
-    private var emptyDescription: String {
-        if !appVM.searchText.isEmpty { return "尝试其他关键词" }
-        switch appVM.selectedSidebarItem {
-        case .favorites: return "点击笔记旁的星标即可收藏"
-        case .unreviewed: return "所有笔记都已复习过"
-        default: return "导入笔记文件或手动添加"
-        }
-    }
-
     private func toolbar(noteCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(sectionTitle) (\(noteCount))")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(toolbarSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                Spacer()
+        @Bindable var vm = appVM
+        return VStack(spacing: 0) {
+            ReadingHeader(appVM.selectedSidebarItem?.label ?? "书摘", detail: "\(noteCount) 条") {
                 if appVM.selectedSidebarItem == .favorites {
                     Menu {
                         let scope = appVM.filteredNotes.filter { selectedIDs.isEmpty || selectedIDs.contains($0.id) }
                         AssistantActions(actions: [.organize, .repeatIdeas, .topics], notes: scope, title: "收藏")
                     } label: { Label("整理收藏", systemImage: "sparkles") }
-                    .fixedSize().disabled(noteCount == 0)
+                    .readingIcon("整理收藏").disabled(noteCount == 0)
                 }
-                Picker("类型", selection: Binding(
-                    get: { appVM.noteKindFilter },
-                    set: { appVM.noteKindFilter = $0 }
-                )) {
-                    ForEach(NoteKindFilter.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden().help("类型")
-                .frame(width: 96)
-
-                Picker("排序", selection: Binding(
-                    get: { appVM.noteSortMode },
-                    set: { appVM.noteSortMode = $0 }
-                )) {
-                    ForEach(NoteSortMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden().help("排序")
-                .frame(width: 108)
-
-                Button {
-                    showAddNote = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .help("添加笔记")
-
-                Button {
+                Button("添加笔记", systemImage: "plus") { showAddNote = true }
+                    .readingIcon("添加笔记").disabled(appVM.books.isEmpty)
+                Button(isMultiSelectMode ? "退出多选" : "多选", systemImage: isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle") {
                     isMultiSelectMode.toggle()
-                    if !isMultiSelectMode {
-                        selectedIDs.removeAll()
-                    }
-                } label: {
-                    Image(systemName: isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle")
-                }
-                .help("多选")
+                    if !isMultiSelectMode { selectedIDs.removeAll(); anchor = nil }
+                }.fixedSize()
             }
-
-            if appVM.selectedSidebarItem == .allNotes {
-                HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
-                    TextField("搜索书名、作者、章节、划线或想法", text: Binding(
-                        get: { appVM.searchText },
-                        set: { appVM.searchText = $0 }
-                    ))
-                    .textFieldStyle(.plain)
-                    if !appVM.searchText.isEmpty {
-                        Button {
-                            appVM.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(palette.textTertiary)
+            HStack {
+                ReadingTabs(options: NoteKindFilter.allCases, selection: $vm.noteKindFilter, label: \.label)
+                Spacer()
+                Menu {
+                    Picker("排序", selection: $vm.noteSortMode) {
+                        ForEach(NoteSortMode.allCases) { mode in Text(mode.label).tag(mode) }
                     }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.surface))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.borderSubtle, lineWidth: 1))
+                } label: { Label(appVM.noteSortMode.label, systemImage: "arrow.up.arrow.down") }
+                .fixedSize().menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .foregroundStyle(palette.textSecondary).help("排序")
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-    }
-
-    private var sectionTitle: String {
-        if let book = appVM.selectedBook {
-            return book.title
-        }
-        return appVM.selectedSidebarItem?.label ?? "笔记"
-    }
-
-    private var toolbarSubtitle: String {
-        switch appVM.selectedSidebarItem {
-        case .allNotes:
-            return "在全部书摘和想法里快速定位"
-        case .todayReview:
-            return "按优先级重看值得复习的摘录"
-        default:
-            return "按书阅读请进入书架"
-        }
+        }.readingColumn()
+        .onChange(of: appVM.noteKindFilter) { selectedIDs.removeAll(); anchor = nil }
     }
 }
 
@@ -222,48 +155,28 @@ struct NoteRow: View {
     @Environment(\.themePalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if let bookTitle = note.book?.title {
-                    Text(bookTitle)
-                        .font(.caption)
-                        .textSecondary()
+        HStack(alignment: .top, spacing: 16) {
+            if let book = note.book { BookCoverView(book: book, size: .small).accessibilityHidden(true) }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(note.highlight.isEmpty ? note.userNote ?? "" : note.highlight)
+                    .font(.system(size: 17, design: .serif)).lineSpacing(5)
+                    .foregroundStyle(palette.textPrimary).lineLimit(3)
+                if let thought = note.userNote, !thought.isEmpty, !note.highlight.isEmpty, thought != note.highlight {
+                    Text(thought).font(.body).lineLimit(2).foregroundStyle(palette.textSecondary)
                 }
-                if let chapter = note.chapter {
-                    Text("· \(chapter)")
-                        .font(.caption)
-                        .textTertiary()
-                }
-                Spacer()
-                HStack(spacing: 4) {
-                    if note.isFavorite {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(palette.accent)
-                    }
-                    if note.isReviewed {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(palette.success)
-                    }
-                }
-            }
-            Text(note.highlight)
-                .font(.system(size: 13))
-                .lineLimit(2)
-                .textPrimary()
-            if let userNote = note.userNote, !userNote.isEmpty {
-                Text(userNote)
-                    .font(.caption)
-                    .textSecondary()
-                    .lineLimit(1)
-            }
+                Text([note.book?.title, note.chapter].compactMap { $0 }.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(palette.textSecondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if note.isReviewed { Image(systemName: "checkmark.circle").foregroundStyle(palette.success).accessibilityLabel("已复习") }
+            if note.isFavorite { Image(systemName: "star.fill").foregroundStyle(palette.accent).accessibilityLabel("已收藏") }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 20)
+        .overlay(alignment: .bottom) { Divider().opacity(0.6) }
     }
 }
 
 struct AddNoteSheet: View {
+    @State private var saveFailed = false
     let book: Book
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.modelContext) private var modelContext
@@ -281,7 +194,7 @@ struct AddNoteSheet: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
             TextField("章节（可选）", text: $chapter)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(9).appFieldSurface()
             VStack(alignment: .leading, spacing: 4) {
                 Text("划线内容")
                     .font(.system(size: 13, weight: .medium))
@@ -295,7 +208,7 @@ struct AddNoteSheet: View {
                 ThemedTextEditor(text: $userNote, minHeight: 60)
             }
             TextField("位置 / 页码（可选）", text: $location)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(9).appFieldSurface()
             HStack {
                 Button("取消") { dismiss() }
                     .foregroundStyle(palette.textSecondary)
@@ -304,14 +217,17 @@ struct AddNoteSheet: View {
                     let ch = chapter.trimmingCharacters(in: .whitespaces)
                     let loc = location.trimmingCharacters(in: .whitespaces)
                     let un = userNote.trimmingCharacters(in: .whitespaces)
-                    appVM.addNote(
+                    guard appVM.addNote(
                         to: book,
                         highlight: highlight.trimmingCharacters(in: .whitespaces),
                         userNote: un.isEmpty ? nil : un,
                         chapter: ch.isEmpty ? nil : ch,
                         location: loc.isEmpty ? nil : loc,
                         context: modelContext
-                    )
+                    ) else {
+                        saveFailed = true
+                        return
+                    }
                     dismiss()
                 }
                 .flatActionButton(.accent, height: 32)
@@ -319,8 +235,9 @@ struct AddNoteSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 440, height: 420)
+        .frame(width: 440)
         .background(palette.background)
+        .alert("书摘未保存，输入已保留", isPresented: $saveFailed) { Button("返回重试") {} }
     }
 
     private struct ThemedTextEditor: View {

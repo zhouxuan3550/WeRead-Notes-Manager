@@ -10,113 +10,75 @@ struct TrashView: View {
     private var trashedNotes: [ReadingNote]
     @State private var showEmptyAllConfirm = false
 
+    @State private var pendingDeletion: ReadingNote?
+    @Environment(\.themePalette) private var palette
+
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-
-            if trashedNotes.isEmpty {
-                ContentUnavailableView(
-                    "回收站是空的",
-                    systemImage: "trash",
-                    description: Text("删除的笔记会在此处保留 30 天，之后自动清理。")
-                )
-            } else {
-                List {
-                    Section {
-                        ForEach(trashedNotes) { note in
-                            TrashRow(note: note)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        appVM.purgeNote(note, context: modelContext)
-                                    } label: {
-                                        Label("永久删除", systemImage: "trash.fill")
-                                    }
-                                    Button {
-                                        appVM.restoreNote(note, context: modelContext)
-                                    } label: {
-                                        Label("恢复", systemImage: "arrow.uturn.backward")
-                                    }
-                                    .tint(.blue)
-                                }
-                        }
-                    } header: {
-                        Text("\(trashedNotes.count) 条待清理")
-                    } footer: {
-                        Text("超过 30 天的笔记会被自动清理。")
-                            .font(.system(size: 11))
-                    }
+            ReadingHeader("回收站", detail: trashedNotes.isEmpty ? "" : "\(trashedNotes.count) 条") {
+                if !trashedNotes.isEmpty {
+                    Button("清空回收站", role: .destructive) { showEmptyAllConfirm = true }
                 }
-                .listStyle(.inset)
-            }
-        }
-    }
+            }.readingColumn()
 
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("回收站")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("误删的笔记可以在这里恢复。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "clock").accessibilityHidden(true)
+                Text(trashedNotes.isEmpty ? "暂无已删除的笔记。删除后可在这里恢复，保留 30 天。" : "笔记删除后保留 30 天，到期自动清理。")
             }
-            Spacer()
+            .foregroundStyle(palette.textSecondary).font(.body)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 10).readingColumn()
+
             if !trashedNotes.isEmpty {
-                Button("清空回收站", role: .destructive) {
-                    showEmptyAllConfirm = true
-                }
-                .flatActionButton(height: 32)
+                Divider().readingColumn()
+                List(trashedNotes) { note in
+                    row(note)
+                        .readingColumn()
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("永久删除", systemImage: "trash", role: .destructive) { pendingDeletion = note }
+                            Button("恢复", systemImage: "arrow.uturn.backward") {
+                                appVM.restoreNote(note, context: modelContext)
+                            }.tint(palette.accent)
+                        }
+                }.listStyle(.plain).scrollContentBackground(.hidden)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .confirmationDialog("确认清空回收站？", isPresented: $showEmptyAllConfirm, titleVisibility: .visible) {
             Button("永久删除 \(trashedNotes.count) 条", role: .destructive) {
-                emptyAll()
+                for note in trashedNotes { appVM.purgeNote(note, context: modelContext) }
             }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("此操作不可撤销。")
-        }
+        } message: { Text("此操作不可撤销。") }
+        .confirmationDialog("永久删除这条笔记？", isPresented: Binding(
+            get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+        ), titleVisibility: .visible, presenting: pendingDeletion) { note in
+            Button("永久删除", role: .destructive) { appVM.purgeNote(note, context: modelContext) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("此操作不可撤销。") }
     }
 
-    private func emptyAll() {
-        for note in trashedNotes {
-            appVM.purgeNote(note, context: modelContext)
-        }
-    }
-}
-
-private struct TrashRow: View {
-    let note: ReadingNote
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                if let bookTitle = note.book?.title {
-                    Text(bookTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+    private func row(_ note: ReadingNote) -> some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(note.highlight.isEmpty ? (note.userNote ?? "") : note.highlight)
+                    .font(.system(size: 16, design: .serif)).lineLimit(2).lineSpacing(4)
+                    .foregroundStyle(palette.textPrimary)
+                if let thought = note.userNote, !thought.isEmpty, !note.highlight.isEmpty, thought != note.highlight {
+                    Text(thought).lineLimit(1).foregroundStyle(palette.textSecondary)
                 }
-                Spacer()
-                if let deletedAt = note.deletedAt {
-                    Text(deletedAt.shortString)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            Text(note.highlight)
-                .font(.system(size: 13))
-                .lineLimit(2)
-                .foregroundStyle(.primary)
-            if let userNote = note.userNote, !userNote.isEmpty {
-                Text(userNote)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.vertical, 4)
+                Text([note.book?.title, note.deletedAt.map { $0.shortString + " 删除" }]
+                    .compactMap { $0 }.joined(separator: "  ·  "))
+                    .font(.caption).lineLimit(1).foregroundStyle(palette.textSecondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button("恢复", systemImage: "arrow.uturn.backward") {
+                appVM.restoreNote(note, context: modelContext)
+            }.buttonStyle(.link).fixedSize()
+            Button("永久删除", systemImage: "trash", role: .destructive) { pendingDeletion = note }
+                .buttonStyle(.plain).readingIcon("永久删除").foregroundStyle(palette.textSecondary)
+        }.padding(.vertical, 18).overlay(alignment: .bottom) { Divider().opacity(0.6) }
     }
 }

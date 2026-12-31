@@ -8,9 +8,13 @@ struct ImportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.themePalette) private var palette
+    @State private var pages: [URL] = []
+    @State private var proof = false
     @State private var importResult: ImportResultSummary?
     @State private var isImporting = false
-    @State private var apiKey = Self.initialAPIKey()
+    @State private var apiKey = ""
+    @State private var storedKey = ""
+    @State private var loadedKey = false
     @State private var syncMessage: String?
     @State private var syncProgress: WeReadSyncProgress?
     @State private var syncTask: Task<Void, Never>?
@@ -70,8 +74,8 @@ struct ImportView: View {
                     )
 
                     importMethod(
-                        title: "OCR 拍书页",
-                        subtitle: "用 Vision 识别图片中的划线和想法",
+                        title: "纸书校对台",
+                        subtitle: "多页图片或 PDF，本机识别、校对并合并跨页摘录",
                         icon: "camera.viewfinder",
                         buttonTitle: "识别图片",
                         kind: .ocr
@@ -81,6 +85,13 @@ struct ImportView: View {
             }
         }
         .background(palette.background)
+        .onAppear {
+            guard !loadedKey else { return }
+            loadedKey = true
+            storedKey = KeychainService.loadWeReadAPIKey() ?? ""
+            apiKey = storedKey.isEmpty ? (ProcessInfo.processInfo.environment["WEREAD_API_KEY"] ?? "") : storedKey
+        }
+        .sheet(isPresented: $proof) { OCRCaptureView(initialURLs: pages) }
         .onDisappear {
             cancelSync()
         }
@@ -136,7 +147,7 @@ struct ImportView: View {
                 .disabled(isImporting)
 
                 Button {
-                    saveAPIKey()
+                    guard saveAPIKey() else { return }
                     syncWeRead()
                 } label: {
                     Label(isImporting ? "同步中..." : "同步微信读书笔记", systemImage: "arrow.triangle.2.circlepath")
@@ -150,11 +161,8 @@ struct ImportView: View {
                 .flatActionButton(height: 32)
                 .disabled(isImporting || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Button("清除 Key") {
-                    clearAPIKey()
-                }
-                .flatActionButton(height: 32)
-                .disabled(isImporting || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                KeyRemoval(title: "微信读书 API Key", input: $apiKey, saved: storedKey, remove: clearAPIKey)
+                    .disabled(isImporting)
 
                 if isImporting {
                     Button("取消") {
@@ -225,6 +233,7 @@ struct ImportView: View {
         .padding(.vertical, 4)
     }
 
+    @State private var batchID: UUID?
     private func resultPanel(_ result: ImportResultSummary) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -239,6 +248,7 @@ struct ImportView: View {
                 .keyboardShortcut(.defaultAction)
             }
 
+            if let batchID { BatchButton(id: batchID) }
             Text("\(result.sourceDisplayName) · \(result.fileName)")
                 .font(.callout)
                 .foregroundStyle(palette.textSecondary)
@@ -261,7 +271,7 @@ struct ImportView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("已按规则屏蔽少量笔记书籍")
                             .font(.system(size: 12, weight: .semibold))
-                        ForEach(result.skippedLowNoteBooks.prefix(6), id: \.displayName) { book in
+                        ForEach(Array(result.skippedLowNoteBooks.prefix(6).enumerated()), id: \.offset) { _, book in
                             Text(book.displayName)
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
@@ -295,10 +305,7 @@ struct ImportView: View {
     private func chooseFile(_ kind: ImportKind) {
         // OCR 类型走专门的视图
         if kind == .ocr {
-            // 这里通过 NotificationCenter 触发，因为 ImportView 是 sheet 无法直接 present 另一个 sheet
-            // 由 MainView 监听后弹出 OCRCaptureView
-            NotificationCenter.default.post(name: .ocrCaptureRequested, object: nil)
-            dismiss()
+            pages = []; proof = true
             return
         }
 
@@ -317,15 +324,20 @@ struct ImportView: View {
         Task { await handleImport(url: url) }
     }
 
-    private func saveAPIKey() {
+    @discardableResult
+    private func saveAPIKey() -> Bool {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try KeychainService.saveWeReadAPIKey(key)
             UserDefaults.standard.removeObject(forKey: "wereadAPIKey")
             autoSyncOnLaunch = false
+            storedKey = key
+            apiKey = key
             syncMessage = "API Key 已保存到本机 Keychain。"
+            return true
         } catch {
             syncMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -334,6 +346,7 @@ struct ImportView: View {
             try KeychainService.deleteWeReadAPIKey()
             UserDefaults.standard.removeObject(forKey: "wereadAPIKey")
             apiKey = ""
+            storedKey = ""
             syncMessage = "API Key 已清除。"
             syncProgress = nil
         } catch {
@@ -349,8 +362,7 @@ struct ImportView: View {
 
         if let key = extractAPIKey(from: clipboardText) {
             apiKey = key
-            saveAPIKey()
-            syncMessage = "已从剪贴板粘贴并保存 API Key。"
+            syncMessage = "已粘贴，尚未保存。"
         } else {
             syncMessage = "没有在剪贴板文本中找到 wrk- 开头的 API Key。"
         }
@@ -373,6 +385,7 @@ struct ImportView: View {
     private func syncWeRead() {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
+            batchID = nil
             importResult = ImportResultSummary(
                 fileName: "微信读书同步",
                 source: "weread_skill",
@@ -396,6 +409,8 @@ struct ImportView: View {
                 let summary = try await coordinator.syncWeRead(apiKey: key) { progress in
                     syncProgress = progress
                 }
+                batchID = summary.recordID
+                appVM.lastBatchID = batchID
                 importResult = ImportResultSummary(
                     fileName: summary.fileName,
                     source: summary.source,
@@ -423,6 +438,7 @@ struct ImportView: View {
                 syncTask = nil
                 isImporting = false
             } catch {
+                batchID = nil
                 importResult = ImportResultSummary(
                     fileName: "微信读书同步",
                     source: "weread_skill",
@@ -463,6 +479,8 @@ struct ImportView: View {
         let coordinator = makeImportCoordinator()
         do {
             let summary = try await coordinator.importFile(url)
+            batchID = summary.recordID
+            appVM.lastBatchID = batchID
             importResult = ImportResultSummary(
                 fileName: summary.fileName,
                 source: summary.source,
@@ -480,6 +498,7 @@ struct ImportView: View {
                 appVM.selectedNote = nil
             }
         } catch {
+            batchID = nil
             importResult = ImportResultSummary(
                 fileName: url.lastPathComponent,
                 source: "unknown",
@@ -492,27 +511,21 @@ struct ImportView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-            guard let url else { return }
-            Task { @MainActor in
-                let ext = url.pathExtension.lowercased()
-                if ["png", "jpg", "jpeg", "heic", "webp"].contains(ext) {
-                    NotificationCenter.default.post(name: .ocrCaptureRequested, object: url)
-                    dismiss()
-                } else {
-                    await handleImport(url: url)
+        guard !providers.isEmpty else { return false }
+        Task { @MainActor in
+            var urls = [URL]()
+            for item in providers {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = item.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
                 }
+                if let url { urls.append(url) }
             }
+            guard let first = urls.first else { return }
+            let images = urls.filter { ["png","jpg","jpeg","heic","tiff","webp","pdf"].contains($0.pathExtension.lowercased()) }
+            if !images.isEmpty { pages = images; proof = true }
+            else { await handleImport(url: first) }
         }
         return true
-    }
-
-    private static func initialAPIKey() -> String {
-        if let key = KeychainService.loadWeReadAPIKey() {
-            return key
-        }
-        return ProcessInfo.processInfo.environment["WEREAD_API_KEY"] ?? ""
     }
 
     private func makeImportCoordinator() -> ImportCoordinator {

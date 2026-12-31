@@ -3,29 +3,48 @@ import SwiftData
 
 struct AssistantWorkspace<Content: View>: View {
     @Environment(AppViewModel.self) private var vm
+    @Environment(\.themePalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @ViewBuilder let content: Content
+
+    @ViewBuilder private func panel(_ compact: Bool) -> some View {
+        if let scope = vm.scoped {
+            ScopedAsk(ids: scope.ids, seed: scope.seed, judgment: scope.judgment)
+                .id(scope.id).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.surface)
+        } else {
+            AssistantPanel(compact: compact)
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width >= 1120
-            let open = vm.assistant.visible
-            HStack(spacing: 0) {
+            let minimum: CGFloat = [.allNotes, .projects, .books, .dashboard].contains(vm.selectedSidebarItem) ? 560 : 680
+            let width = WorkspaceLayout.panelWidth(geometry.size.width, minimum: minimum)
+            let wide = width != nil
+            let open = vm.assistant.visible || vm.scoped != nil
+            // 两种宽度复用同一面板，拖动窗口时不重置输入或中断流式回答。
+            ZStack(alignment: .trailing) {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                    .padding(.trailing, open ? (width ?? 0) : 0)
                     .accessibilityHidden(open && !wide)
-                if wide && open {
-                    Divider()
-                    AssistantPanel(compact: false).frame(width: 372)
+                if open && !wide {
+                    Color.black.opacity(0.22).onTapGesture {
+                        if vm.scoped != nil { vm.scoped = nil }
+                        else { vm.assistant.toggle(vm) }
+                    }
+                }
+                if open {
+                    panel(!wide)
+                        .frame(width: width ?? min(geometry.size.width, 392))
+                        .overlay(alignment: .leading) { Divider() }
+                        .transition(.move(edge: .trailing))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .overlay(alignment: .trailing) {
-                if !wide && open {
-                    ZStack(alignment: .trailing) {
-                        Color.black.opacity(0.22).onTapGesture { vm.assistant.toggle(vm) }
-                        AssistantPanel(compact: true).frame(width: min(geometry.size.width, 372))
-                    }
-                }
-            }
+            .clipped()
+            .animation(reduce ? nil : .easeOut(duration: 0.18), value: open)
+            .onChange(of: vm.assistant.visible) { if vm.assistant.visible { vm.scoped = nil } }
         }
     }
 }
@@ -89,6 +108,8 @@ private struct AssistantPanel: View {
     @Environment(\.modelContext) private var context
     @AppStorage(AIProvider.selectionKey) private var provider = AIProvider.openAI
     @FocusState private var focused: Bool
+    @State private var insertTurn: AssistantTurn?
+    @State private var historyOpen = false
     @State private var clearAll = false
     @State private var applyTags = false
     let compact: Bool
@@ -102,7 +123,11 @@ private struct AssistantPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(16)
             Divider()
-            if active {
+            if historyOpen {
+                history
+            } else if let turn = insertTurn {
+                DraftInsertion(title: turn.question, ids: turn.sources, answer: turn.answer, versions: turn.sourceVersions ?? [:], close: { insertTurn = nil })
+            } else if active {
                 conversation
                 Divider()
                 composer.padding(14)
@@ -120,15 +145,18 @@ private struct AssistantPanel: View {
             setScope(thread.scope + notes.map(\.id))
             return true
         }
-        .onChange(of: (vm.selectedNote ?? vm.readingFocus)?.id) { _,id in
-            guard ai.mode == .follow, let id, thread.scope != [id], !ai.busy else { return }
-            setScope([id],mode: .follow)
-        }
+        .onChange(of: (vm.selectedNote ?? vm.readingFocus)?.id, initial: true) { _, _ in followCurrent() }
+        .onChange(of: ai.busy) { _, _ in followCurrent() }
+        .onChange(of: thread.id) { insertTurn = nil; historyOpen = false }
         .onAppear { ai.history = AssistantLibrary.load(context) }
         .onChange(of: ai.focus, initial: true) { _, _ in focused = true }
         .confirmationDialog("清空本机所有助手对话，包括置顶的对话？", isPresented: $clearAll) {
             Button("清空所有对话", role: .destructive) { ai.forget(nil, context: context) }
         }
+    }
+
+    private func followCurrent() {
+        ai.follow(vm.selectedNote ?? vm.readingFocus)
     }
 
     private func setScope(_ ids: [UUID], mode: ReadingAssistant.ScopeMode = .pinned) {
@@ -194,28 +222,17 @@ private struct AssistantPanel: View {
                         ai.pin(thread, context: context)
                     }.help(thread.pinned ? "取消置顶" : "置顶对话").disabled(ai.busy)
                 }
-                Menu {
-                    let ids = Set(vm.activeNoteMap.keys)
-                    ForEach(ai.history.filter { $0.available(in: ids) }.sorted { $0.pinned && !$1.pinned }) { item in
-                        Button((item.pinned ? "置顶 · " : "") + item.title + " · " + String((item.turns.first?.question ?? "").prefix(16))) {
-                            ai.resume(item)
-                        }
-                    }
-                    Divider()
-                    if !thread.turns.isEmpty {
-                        Button("删除当前对话", role: .destructive) { ai.forget(thread.id, context: context) }
-                    }
-                    Button("清空所有对话…", role: .destructive) { clearAll = true }
-                } label: { Label("对话历史", systemImage: "clock.arrow.circlepath") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("对话历史")
-                .disabled(ai.history.isEmpty)
+                Button("对话历史", systemImage: historyOpen ? "chevron.backward" : "clock.arrow.circlepath") {
+                    historyOpen.toggle()
+                }.help(historyOpen ? "返回对话" : "对话历史").disabled(ai.history.isEmpty && !historyOpen)
                 Button("新建对话", systemImage: "plus") { ai.openCurrent(vm) }.help("用当前内容新建对话")
-                Button("关闭", systemImage: "xmark") { ai.toggle(vm) }.help("关闭助手")
+                Button("关闭", systemImage: "xmark") { ai.toggle(vm) }.help("关闭助手").keyboardShortcut(.cancelAction)
             }
             .buttonStyle(.plain).labelStyle(.iconOnly)
             scopeControls
             HStack {
                 Menu {
+                    Button("每日洞察") { ai.daily(vm, context: context) }.disabled(ai.busy)
                     Button("使用当前页面") { ai.openCurrent(vm) }
                     Button("在全部书摘中检索") { ai.start() }
                     if let book = vm.selectedBook ?? vm.selectedNote?.book {
@@ -230,6 +247,32 @@ private struct AssistantPanel: View {
                     .font(.caption).foregroundStyle(p.textSecondary)
             }
         }
+    }
+
+    private var history: some View {
+        let ids = Set(vm.activeNoteMap.keys)
+        let items = ai.history.filter { $0.available(in: ids) }.sorted { $0.pinned && !$1.pinned }
+        return VStack(alignment: .leading, spacing: 12) {
+            Button("返回对话", systemImage: "chevron.left") { historyOpen = false }.buttonStyle(.plain)
+            List(items) { item in
+                Button {
+                    ai.resume(item)
+                    historyOpen = false
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text((item.pinned ? "置顶 · " : "") + item.title).font(.headline).lineLimit(1)
+                        Text(item.turns.first?.question ?? "").lineLimit(2).foregroundStyle(p.textSecondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.listStyle(.plain).scrollContentBackground(.hidden)
+            HStack {
+                if !thread.turns.isEmpty {
+                    Button("删除当前对话", role: .destructive) { ai.forget(thread.id, context: context); historyOpen = false }
+                }
+                Spacer()
+                Button("清空所有对话…", role: .destructive) { clearAll = true }
+            }.buttonStyle(.borderless)
+        }.padding(16)
     }
 
     private var conversation: some View {
@@ -345,13 +388,14 @@ private struct AssistantPanel: View {
             Spacer()
             Button("复制", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(turn.answer, forType: .string)
+                if NSPasteboard.general.setString(turn.answer, forType: .string) { vm.notice = WorkspaceNotice("已复制回答") }
             }.help("复制回答")
             if turn.id == thread.turns.last?.id {
                 Button("重新生成", systemImage: "arrow.clockwise") { ai.send(vm, context: context, regenerate: true) }
                     .disabled(ai.busy).help("重新生成")
             }
             Menu {
+                Button("带出处插入…") { insertTurn = turn }
                 ForEach(turn.sources, id: \.self) { id in
                     if let note = vm.activeNoteMap[id] {
                         Menu(String(note.highlight.prefix(22))) {
@@ -387,14 +431,8 @@ private struct AssistantPanel: View {
                         .font(.caption).foregroundStyle(p.textSecondary).lineLimit(1)
                 }.buttonStyle(.plain).help(provider.savedModel)
                 Spacer()
-                if ai.busy {
-                    Button("停止", systemImage: "stop.fill") { ai.stop() }.flatActionButton(height: 30)
-                } else {
-                    Button("发送", systemImage: "arrow.up") { ai.send(vm, context: context) }
-                        .flatActionButton(.accent, height: 30)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(ai.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                AssistantSubmit(busy: ai.busy, ready: !ai.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                stop: { ai.stop() }, send: { ai.send(vm, context: context) })
             }
         }
     }

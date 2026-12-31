@@ -11,28 +11,45 @@ struct BookNotesView: View {
     @State private var exportError: String?
     @State private var showBookSummary = false
 
+    @State private var inspect: Bool?
+    @State private var chapters: Bool?
+
     var body: some View {
         let notes = filteredNotes
         let index = notes.firstIndex { $0.id == selectedNote?.id }
-        VStack(spacing: 0) {
-            toolbar(notes: notes, index: index)
-            Divider()
-            GeometryReader { geo in
+        GeometryReader { geo in
+            let wide = geo.size.width >= 1100
+            let showInfo = inspect ?? wide
+            let showIndex = chapters ?? (geo.size.width >= 800)
+            let inlineInfo = showInfo && geo.size.width >= (showIndex ? 960 : 740)
+            VStack(spacing: 0) {
+                toolbar(notes: notes, index: index, showInfo: showInfo, showIndex: showIndex)
+                Divider()
                 HStack(spacing: 0) {
-                    chapterSidebar
-                        .frame(width: min(246, geo.size.width * 0.23))
-                        .clipped()
-                    Divider()
-                    noteStream(notes)
-                        .frame(minWidth: 0, maxWidth: .infinity)
-                        .clipped()
-                    Divider()
-                    inspector
-                        .frame(width: min(370, geo.size.width * 0.35))
-                        .clipped()
+                    if showIndex && geo.size.width >= 650 {
+                        chapterSidebar.frame(width: min(230, max(172, geo.size.width * 0.21))).clipped()
+                        Divider()
+                    }
+                    noteStream(notes).frame(minWidth: 0, maxWidth: .infinity).clipped()
+                    if inlineInfo {
+                        Divider()
+                        inspector.frame(width: min(348, max(296, geo.size.width * 0.3))).clipped()
+                    }
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-            }
+                .overlay(alignment: .leading) {
+                    if showIndex && geo.size.width < 650 {
+                        Color.black.opacity(0.2).onTapGesture { chapters = false }
+                        chapterSidebar.frame(width: 210).background(palette.surface)
+                            .onChange(of: selectedChapter) { chapters = false }
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if showInfo && !inlineInfo {
+                        Color.black.opacity(0.2).onTapGesture { inspect = false }
+                        inspector.frame(width: 320).background(palette.surface).clipped()
+                    }
+                }
+            }.frame(width: geo.size.width, height: geo.size.height)
         }
         .tint(palette.accent)
         .onAppear {
@@ -68,11 +85,14 @@ struct BookNotesView: View {
         }
     }
 
-    private func toolbar(notes: [ReadingNote], index: Int?) -> some View {
+    private func toolbar(notes: [ReadingNote], index: Int?, showInfo: Bool, showIndex: Bool) -> some View {
         HStack(spacing: 8) {
             BookNotesIconButton(systemImage: "chevron.left", title: "返回书架") {
                 appVM.selectedBook = nil
                 appVM.selectedSidebarItem = .books
+            }
+            BookNotesIconButton(systemImage: "list.bullet", title: showIndex ? "隐藏目录" : "显示目录") {
+                chapters = !showIndex
             }
             BookCoverView(book: book, size: .custom(width: 28, height: 38))
             VStack(alignment: .leading, spacing: 2) {
@@ -100,6 +120,9 @@ struct BookNotesView: View {
                 }
                 .disabled(index + 1 == notes.count)
             }
+            BookNotesIconButton(systemImage: "sidebar.right", title: showInfo ? "隐藏摘录详情" : "显示摘录详情") {
+                inspect = !showInfo
+            }.disabled(notes.isEmpty)
             Menu {
                 if let url = firstOpenURL {
                     Button("打开微信读书", systemImage: "arrow.up.forward.app") {
@@ -107,6 +130,9 @@ struct BookNotesView: View {
                     }
                     Divider()
                 }
+                Button("询问当前书摘", systemImage: "sparkles") {
+                    if let selectedNote { appVM.assistant.start(notes: [selectedNote]) }
+                }.disabled(selectedNote == nil)
                 Button(selectedChapter == "全部" ? "总结全书核心要点" : "总结本章核心要点",
                        systemImage: "sparkles") {
                     appVM.assistant.start(.summary, notes: notes, title: selectedChapter == "全部" ? book.title : selectedChapter)
@@ -216,7 +242,8 @@ struct BookNotesView: View {
                         LazyVStack(spacing: 4) {
                             ForEach(notes) { note in
                                 Button {
-                                    selectedNote = note
+                                    if selectedNote?.id == note.id { appVM.openNote(note, in: filteredNotes) }
+                                    else { selectedNote = note }
                                 } label: {
                                     BookReaderRow(note: note, isSelected: selectedNote?.id == note.id)
                                 }
@@ -227,11 +254,10 @@ struct BookNotesView: View {
                                     AssistantActions(actions: [.ask, .explain, .links, .reflect], notes: [note])
                                     Button(note.isFavorite ? "取消收藏" : "收藏") { appVM.toggleFavorite(note) }
                                     Button("打开详情") {
-                                        appVM.selectedNote = note
+                                        appVM.openNote(note, in: filteredNotes)
                                         appVM.selectedBook = book
                                     }
                                 }
-                                .modifier(HoverAsk(note: note))
                                 .id(note.id)
                             }
                         }
@@ -259,6 +285,7 @@ struct BookNotesView: View {
                     BookNotesIconButton(systemImage: "doc.on.doc", title: "复制原文摘录") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(note.highlight, forType: .string)
+                        appVM.notice = WorkspaceNotice("已复制原文")
                     }
                 }
                 .padding(.trailing, 10)
@@ -292,17 +319,16 @@ struct BookNotesView: View {
                 HStack {
                     Button {
                         appVM.selectedBook = book
-                        appVM.selectedNote = note
+                        appVM.openNote(note, in: filteredNotes)
                     } label: {
                         Label("详情", systemImage: "arrow.up.right.square")
                     }
-                    .flatActionButton(height: 32)
-                    Button {
-                        appVM.assistant.start(notes: [note])
-                    } label: {
-                        Label("问 AI", systemImage: "sparkles")
+                    .buttonStyle(.plain)
+                    if selectedNote?.id == orderedNotes.last?.id {
+                        Button("总结本书", systemImage: "sparkles") {
+                            appVM.assistant.start(.summary, notes: book.activeNotes, title: book.title)
+                        }.buttonStyle(.plain)
                     }
-                    .flatActionButton(.accent, height: 32)
                 }
                 .padding(.vertical, 12)
             }
@@ -347,7 +373,11 @@ struct BookNotesView: View {
     }
 
     private var chapterGroups: [(title: String, notes: [ReadingNote])] {
-        let grouped = Dictionary(grouping: book.activeNotes) { note in
+        Self.groupedNotes(book.activeNotes)
+    }
+
+    static func groupedNotes(_ input: [ReadingNote]) -> [(title: String, notes: [ReadingNote])] {
+        let grouped = Dictionary(grouping: input) { note in
             guard let title = note.chapter, !title.isEmpty else { return "未分章" }
             return title
         }
@@ -403,7 +433,8 @@ struct BookNotesView: View {
         }
         if let noteIDString = UserDefaults.standard.string(forKey: readingPositionKey),
            let noteID = UUID(uuidString: noteIDString),
-           let note = filteredNotes.first(where: { $0.id == noteID }) {
+           let note = orderedNotes.first(where: { $0.id == noteID }) {
+            if !filteredNotes.contains(where: { $0.id == noteID }) { selectedChapter = "全部" }
             selectedNote = note
         } else if selectedNote == nil || selectedNote?.isInTrash == true {
             selectedNote = filteredNotes.first

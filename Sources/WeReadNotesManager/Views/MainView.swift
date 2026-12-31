@@ -5,6 +5,7 @@ struct MainView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Book.updatedAt, order: .reverse) private var books: [Book]
     @State private var appVM = AppViewModel()
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var commands = false
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var showImport = false
@@ -26,7 +27,9 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 260)
         } detail: {
             AssistantWorkspace {
-                WorkbenchPanel { mainContent }
+                WorkbenchPanel { mainContent.id(appVM.selectedSidebarItem).transition(.opacity) }
+                    .animation(reduce ? nil : .easeOut(duration: 0.16), value: appVM.selectedSidebarItem)
+                    .overlay(alignment: .bottom) { WorkspaceFeedback() }
             }
         }
         .background(ThemeStore.shared.palette.background)
@@ -35,10 +38,11 @@ struct MainView: View {
         .environment(appVM)
         .onChange(of: appVM.focusMode) { _, focus in
             columns = focus ? .detailOnly : .all
-            if focus { appVM.assistant.visible = false }
+            if focus { appVM.assistant.visible = false; appVM.scoped = nil }
         }
         .onChange(of: appVM.selectedNote?.id) { _,id in if id == nil { appVM.focusMode = false } }
         .background { Button("命令与搜索") { commands = true }.keyboardShortcut("k").hidden() }
+
         .sheet(isPresented: $commands) { ReaderCommands().environment(appVM) }
         .sheet(isPresented: $showImport) {
             ImportView()
@@ -72,7 +76,8 @@ struct MainView: View {
         } message: {
             Text(syncError ?? "")
         }
-        .task(id: appVM.booksVersion) {
+        .task(id: appVM.needsSearchIndex ? appVM.booksVersion : nil) {
+            guard appVM.needsSearchIndex else { return }
             do {
                 try await Task.sleep(for: .milliseconds(650))
                 var rows = [BookPassage]()
@@ -106,8 +111,9 @@ struct MainView: View {
         .onAppear {
             appVM.refreshBooks(context: modelContext)
             appVM.purgeExpiredNotes(context: modelContext)
-            appVM.assistant.load(context: modelContext)
-            appVM.assistant.daily(appVM, context: modelContext, automatic: true)
+            if UserDefaults.standard.bool(forKey: "ai.dailyEnabled") {
+                appVM.assistant.daily(appVM, context: modelContext, automatic: true)
+            }
             BackgroundSyncService.shared.install(container: modelContainer, context: modelContext)
             uploadICloudSnapshotIfNeeded()
 
@@ -166,6 +172,7 @@ struct MainView: View {
     private func navigate(_ item: SidebarItem) {
         appVM.selectedNote = nil
         appVM.selectedBook = nil
+        appVM.study = nil
         appVM.selectedSidebarItem = item
     }
 
@@ -173,14 +180,22 @@ struct MainView: View {
     private var mainContent: some View {
         if appVM.selectedSidebarItem == .allNotes {
             ZStack {
-                SearchCenterView().opacity(appVM.selectedNote == nil ? 1 : 0)
-                    .allowsHitTesting(appVM.selectedNote == nil).accessibilityHidden(appVM.selectedNote != nil)
+                SearchCenterView().opacity(appVM.selectedNote == nil && appVM.study == nil ? 1 : 0)
+                    .allowsHitTesting(appVM.selectedNote == nil && appVM.study == nil)
+                    .disabled(appVM.selectedNote != nil || appVM.study != nil)
+                    .accessibilityHidden(appVM.selectedNote != nil || appVM.study != nil)
+                if let route = appVM.study { StudySheet(route: route) }
                 if let note = appVM.selectedNote { NoteDetailView(note: note) }
             }
         } else if let note = appVM.selectedNote {
             NoteDetailView(note: note)
         } else if let book = appVM.selectedBook {
             BookNotesView(book: book)
+        } else if let item = appVM.selectedSidebarItem, item.parent != item, item != .projects, item != .writingCards {
+            VStack(spacing: 0) {
+                ParentLink(item: item.parent)
+                contentColumn
+            }
         } else {
             contentColumn
         }
@@ -188,12 +203,11 @@ struct MainView: View {
 
     @ViewBuilder
     private var contentColumn: some View {
-        @Bindable var bindable = appVM
         switch appVM.selectedSidebarItem {
+        case .projects:
+            StudySheet(route: appVM.study ?? .library).id(appVM.study?.id)
         case .dashboard:
             DashboardView(
-                searchText: $bindable.searchText,
-                isAutoSyncEnabled: false,
                 isSyncing: autoSyncTask != nil,
                 syncState: appVM.syncState,
                 onImport: { showImport = true },
@@ -226,7 +240,7 @@ struct MainView: View {
         case .knowledgeGraph:
             KnowledgeGraphView()
         case .writingCards:
-            WritingCardsView()
+            AIWritingAssistantView(materialLibrary: true)
         case .askAI:
             CrossNoteAskView()
         case .writingAssistant:
@@ -298,6 +312,7 @@ struct MainView: View {
                 }
                 appVM.refreshBooks(context: modelContext)
                 appVM.syncState.lastSyncedAt = Date()
+                appVM.lastBatchID = summary.recordID
                 appVM.syncState.lastMessage = summary.message
                 appVM.syncState.lastError = nil
                 appVM.syncState.progress = nil

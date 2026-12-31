@@ -51,6 +51,11 @@ final class ReadingAssistant {
         focus = UUID()
     }
 
+    func follow(_ note: ReadingNote?) {
+        guard visible, mode == .follow, !busy, let note, thread.scope != [note.id] else { return }
+        start(notes: [note], question: input)
+    }
+
     func resume(_ item: AssistantThread) {
         stop()
         mode = item.scope.isEmpty ? .library : .pinned
@@ -243,7 +248,8 @@ final class ReadingAssistant {
                 guard rows == ids.compactMap({ vm.activeNoteMap[$0] }).compactMap(BookPassage.init) else {
                     throw AIChatServiceError.requestFailed("书摘已变化，本次回答未保存。")
                 }
-                base.turns.append(AssistantTurn(question: question, answer: answer, sources: ids,
+                let versions = try Dictionary(sources.map { ($0.id, try HashService.contentDigest($0)) }, uniquingKeysWith: { a,_ in a })
+                base.turns.append(AssistantTurn(question: question, answer: answer, sources: ids, sourceVersions: versions,
                                                 model: service.model, key: key))
                 base.modified = .now
                 thread = base

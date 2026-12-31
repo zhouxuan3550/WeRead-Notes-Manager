@@ -11,12 +11,17 @@ struct BookPassage: Identifiable, Codable, Hashable, Sendable {
     let thought: String
     let date: Date
     let author: String
+    let personal: Bool?
     var label: String { chapter.isEmpty ? book : book + " · " + chapter }
+    var allowsExcerptOnly: Bool {
+        personal == false && !text.isEmpty && text != thought
+    }
     var fullText: String { [label, author, text, thought].joined(separator: " ") }
 
     init?(_ note: ReadingNote) {
         guard !note.isInTrash, !note.isDemo else { return nil }
         id = note.id
+        personal = note.noteKind == "review" || note.source == "ai-writing-draft" || note.highlight == note.userNote
         book = note.book?.title ?? "未分类"
         author = note.book?.author ?? ""
         chapter = note.chapter ?? ""

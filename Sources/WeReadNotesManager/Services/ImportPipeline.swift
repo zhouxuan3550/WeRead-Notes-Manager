@@ -75,8 +75,10 @@ struct ImportWriter {
         fileType: String,
         sourceName: String,
         skipDuplicates: Bool,
-        minNotesPerBook: Int
+        minNotesPerBook: Int,
+        exceptions: Set<String> = BookRule.exceptions
     ) throws -> (ImportRecord, [SkippedImportBook]) {
+        var entries = result.failures.map(BatchEntry.init)
         var booksCreated = 0
         var notesCreated = 0
         var notesUpdated = 0
@@ -85,16 +87,16 @@ struct ImportWriter {
         let failedCount = result.failures.count
         let bookNoteCounts = Self.bookNoteCounts(for: result.notes)
         let allowedBookKeys = Set(bookNoteCounts.compactMap { key, count in
-            minNotesPerBook > 0 && count < minNotesPerBook ? nil : key
+            minNotesPerBook > 0 && count < minNotesPerBook && !exceptions.contains(key) ? nil : key
         })
         let skippedBookCount = minNotesPerBook > 0
-            ? bookNoteCounts.values.filter { $0 < minNotesPerBook }.count
+            ? bookNoteCounts.count - allowedBookKeys.count
             : 0
         let lowCountNotesSkipped = minNotesPerBook > 0
-            ? result.notes.filter { !allowedBookKeys.contains(bookKey(title: $0.bookTitle, author: $0.author)) }.count
+            ? result.notes.filter { !allowedBookKeys.contains($0.filterKey) }.count
             : 0
         let skippedLowNoteBooks = minNotesPerBook > 0
-            ? Self.skippedLowNoteBooks(from: result.notes, counts: bookNoteCounts, minNotesPerBook: minNotesPerBook)
+            ? Self.skippedLowNoteBooks(from: result.notes, counts: bookNoteCounts, allowed: allowedBookKeys)
             : []
 
         var index = NoteIndex()
@@ -110,13 +112,13 @@ struct ImportWriter {
         // 先把 result.books 里独立的书插入并入缓存
         for importedBook in result.books {
             if minNotesPerBook > 0,
-               !allowedBookKeys.contains(bookKey(title: importedBook.title, author: importedBook.author)) {
+               !allowedBookKeys.contains(BookRule.key(importedBook.title, importedBook.author, importedBook.remoteID)) {
                 continue
             }
             let (_, created) = findOrCreateBook(
                 title: importedBook.title,
                 author: importedBook.author,
-                coverURL: importedBook.coverURL,
+                coverURL: importedBook.coverURL, remoteID: importedBook.remoteID,
                 cache: &bookCache
             )
             if created {
@@ -126,7 +128,8 @@ struct ImportWriter {
 
         for importedNote in result.notes {
             if minNotesPerBook > 0,
-               !allowedBookKeys.contains(bookKey(title: importedNote.bookTitle, author: importedNote.author)) {
+               !allowedBookKeys.contains(importedNote.filterKey) {
+                entries.append(BatchEntry(.filtered, importedNote, nil, "不足 \(minNotesPerBook) 条"))
                 continue
             }
 
@@ -144,6 +147,7 @@ struct ImportWriter {
             if skipDuplicates, let existing = index.match(importedNote, hash: hash) {
                 guard importedNote.sourceID?.isEmpty == false, !existing.isInTrash,
                       needsUpdate(existing, from: importedNote) else {
+                    entries.append(BatchEntry(.same, importedNote, existing.id))
                     duplicatesSkipped += 1
                     continue
                 }
@@ -154,18 +158,20 @@ struct ImportWriter {
                 let edited = try baseline.map { try HashService.contentDigest(existing) != $0 }
                     ?? (existing.updatedAt.timeIntervalSince(existing.importedAt) > 0.001)
                 guard !edited else {
+                    entries.append(BatchEntry(.kept, importedNote, existing.id, "检测到本地编辑，未覆盖"))
                     conflicts += 1
                     continue
                 }
                 update(existing, from: importedNote)
                 digests[key] = try HashService.contentDigest(existing)
+                entries.append(BatchEntry(.changed, importedNote, existing.id))
                 notesUpdated += 1
                 continue
             }
 
             let (book, created) = findOrCreateBook(
                 title: importedNote.bookTitle,
-                author: importedNote.author,
+                author: importedNote.author, remoteID: importedNote.remoteID,
                 cache: &bookCache
             )
             if created {
@@ -191,6 +197,7 @@ struct ImportWriter {
             }
             book.lastImportedAt = Date()
             book.updatedAt = Date()
+            entries.append(BatchEntry(.added, importedNote, note.id))
             notesCreated += 1
         }
 
@@ -214,6 +221,7 @@ struct ImportWriter {
                 failures: result.failures
             ) + (result.notice.map { "。\($0)" } ?? "")
         )
+        record.changes = try JSONEncoder().encode(entries)
         if !digests.isEmpty { record.contentDigests = try JSONEncoder().encode(digests) }
         modelContext.insert(record)
         try modelContext.save()
@@ -261,7 +269,7 @@ struct ImportWriter {
         var cache: [String: Book] = [:]
         cache.reserveCapacity(books.count)
         for book in books {
-            cache[bookKey(title: book.title, author: book.author)] = book
+            cache[book.filterKey] = book
         }
         return cache
     }
@@ -269,10 +277,10 @@ struct ImportWriter {
     private func findOrCreateBook(
         title: String,
         author: String?,
-        coverURL: String? = nil,
+        coverURL: String? = nil, remoteID: String? = nil,
         cache: inout [String: Book]
     ) -> (Book, Bool) {
-        let key = bookKey(title: title, author: author)
+        let key = BookRule.key(title, author, remoteID)
         if let existing = cache[key] {
             var changed = false
             if existing.author == nil, let author {
@@ -287,18 +295,15 @@ struct ImportWriter {
             return (existing, false)
         }
         let book = Book(title: title, author: author, coverURL: coverURL)
+        book.remoteID = remoteID
         modelContext.insert(book)
         cache[key] = book
         return (book, true)
     }
 
-    private func bookKey(title: String, author: String?) -> String {
-        "\(title.normalizedForHash())|\((author ?? "").normalizedForHash())"
-    }
-
     private static func bookNoteCounts(for notes: [ImportedNote]) -> [String: Int] {
         Dictionary(grouping: notes) { note in
-            "\(note.bookTitle.normalizedForHash())|\((note.author ?? "").normalizedForHash())"
+            note.filterKey
         }
         .mapValues(\.count)
     }
@@ -306,12 +311,12 @@ struct ImportWriter {
     private static func skippedLowNoteBooks(
         from notes: [ImportedNote],
         counts: [String: Int],
-        minNotesPerBook: Int
+        allowed: Set<String>
     ) -> [SkippedImportBook] {
         var seen: Set<String> = []
         return notes.compactMap { note in
-            let key = "\(note.bookTitle.normalizedForHash())|\((note.author ?? "").normalizedForHash())"
-            guard let count = counts[key], count < minNotesPerBook, !seen.contains(key) else {
+            let key = note.filterKey
+            guard let count = counts[key], !allowed.contains(key), !seen.contains(key) else {
                 return nil
             }
             seen.insert(key)
@@ -409,6 +414,7 @@ private struct NoteIndex {
 /// `ImportRecord` 直接从后台 actor 交给主线程读取。否则大量导入收尾时，
 /// UI 访问 `record.fileName` 这类属性会触发 SwiftData 断言崩溃。
 struct PersistedImportSummary: Sendable {
+    var recordID: UUID?
     let fileName: String
     let fileType: String
     let source: String
@@ -457,10 +463,11 @@ struct PersistedImportSummary: Sendable {
             message: record.message ?? "导入完成",
             skippedLowNoteBooks: []
         )
+        recordID = record.id
     }
 
     func withSkippedLowNoteBooks(_ books: [SkippedImportBook]) -> PersistedImportSummary {
-        PersistedImportSummary(
+        var result = PersistedImportSummary(
             fileName: fileName,
             fileType: fileType,
             source: source,
@@ -472,6 +479,8 @@ struct PersistedImportSummary: Sendable {
             message: message,
             skippedLowNoteBooks: books
         )
+        result.recordID = recordID
+        return result
     }
 }
 

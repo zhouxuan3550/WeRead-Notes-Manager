@@ -25,9 +25,9 @@ struct DesignSystem {
         static let xs: CGFloat = 6
         static let sm: CGFloat = 8
         static let md: CGFloat = 8
-        static let lg: CGFloat = 10
-        static let xl: CGFloat = 12
-        static let xxl: CGFloat = 14
+        static let lg: CGFloat = 8
+        static let xl: CGFloat = 8
+        static let xxl: CGFloat = 8
     }
 
     // MARK: - 阴影系统
@@ -38,11 +38,11 @@ struct DesignSystem {
         static let xl = Shadow(color: .black.opacity(0.05), radius: 4, x: 0, y: 2)
     }
 
-    // MARK: - 动画系统（保持不变）
+    // MARK: - 动画系统
     struct Animation {
-        static let fast = SwiftUI.Animation.spring(response: 0.20, dampingFraction: 0.88)
-        static let `default` = SwiftUI.Animation.spring(response: 0.30, dampingFraction: 0.85)
-        static let slow = SwiftUI.Animation.spring(response: 0.45, dampingFraction: 0.82)
+        static let fast = SwiftUI.Animation.easeOut(duration: 0.12)
+        static let `default` = SwiftUI.Animation.easeOut(duration: 0.16)
+        static let slow = SwiftUI.Animation.easeOut(duration: 0.22)
     }
 
     // MARK: - 向下兼容的色板（已废弃，请改用 ThemePalette）
@@ -80,16 +80,16 @@ struct Shadow {
 extension Font {
     static let display = Font.system(size: 34, weight: .bold)
     static let title1 = Font.system(size: 28, weight: .bold)
-    static let title2 = Font.system(size: 22, weight: .semibold)
-    static let title3 = Font.system(size: 18, weight: .semibold)
+    static let title2 = Font.system(size: 24, weight: .semibold)
+    static let title3 = Font.system(size: 16, weight: .semibold)
 
-    static let body = Font.system(size: 15, weight: .regular)
-    static let bodyStrong = Font.system(size: 15, weight: .medium)
-    static let bodyBold = Font.system(size: 15, weight: .semibold)
+    static let body = Font.system(size: 14, weight: .regular)
+    static let bodyStrong = Font.system(size: 14, weight: .medium)
+    static let bodyBold = Font.system(size: 14, weight: .semibold)
 
-    static let caption = Font.system(size: 13, weight: .regular)
-    static let captionStrong = Font.system(size: 13, weight: .medium)
-    static let captionBold = Font.system(size: 13, weight: .semibold)
+    static let caption = Font.system(size: 12, weight: .regular)
+    static let captionStrong = Font.system(size: 12, weight: .medium)
+    static let captionBold = Font.system(size: 12, weight: .semibold)
 
     static let small = Font.system(size: 11, weight: .regular)
     static let smallStrong = Font.system(size: 11, weight: .medium)
@@ -322,15 +322,26 @@ struct PremiumButtonStyle: ButtonStyle {
 // MARK: - 扁平操作按钮（主题感知）
 
 struct FlatActionButtonStyle: ButtonStyle {
-    @Environment(\.themePalette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
-
     var style: Style = .secondary
     var height: CGFloat = 34
-
     enum Style {
         case secondary, accent, destructive
     }
+
+    func makeBody(configuration: Configuration) -> some View {
+        FlatActionLabel(configuration: configuration, style: style,
+                        height: height <= 30 ? 30 : (height <= 34 ? 34 : 38))
+    }
+}
+
+// 兼容旧 TactileButtonStyle 转发，在真正挂载的 View 中读取主题与禁用状态。
+private struct FlatActionLabel: View {
+    let configuration: ButtonStyleConfiguration
+    let style: FlatActionButtonStyle.Style
+    let height: CGFloat
+    @Environment(\.themePalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     private func fillColor(isPressed: Bool) -> Color {
         guard isEnabled else { return palette.surfaceElevated.opacity(0.38) }
@@ -363,7 +374,7 @@ struct FlatActionButtonStyle: ButtonStyle {
         }
     }
 
-    func makeBody(configuration: Configuration) -> some View {
+    var body: some View {
         let label = configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(foregroundColor)
@@ -381,8 +392,8 @@ struct FlatActionButtonStyle: ButtonStyle {
                     .stroke(borderColor, lineWidth: 0.8)
             )
         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .animation(DesignSystem.Animation.fast, value: configuration.isPressed)
-        .animation(DesignSystem.Animation.fast, value: isEnabled)
+        .animation(reduce ? nil : DesignSystem.Animation.fast, value: configuration.isPressed)
+        .animation(reduce ? nil : DesignSystem.Animation.fast, value: isEnabled)
     }
 
 }

@@ -26,23 +26,33 @@ struct ReviewView: View {
     @Environment(\.themePalette) private var palette
     @State private var cursor = ReviewCursor()
     @State private var saveFailed = false
+    var selection: [UUID]? = nil
+    var finish: (() -> Void)? = nil
+    @State private var graded = Set<UUID>()
+    @State private var deferred = Set<UUID>()
 
     var body: some View {
         @Bindable var plan = appVM.plan
-        let notes = plan.remaining(appVM.dueNotes)
+        let notes = selection.map { ids in
+            let map = appVM.activeNoteMap
+            return ids.filter { !graded.contains($0) && !deferred.contains($0) }.compactMap { map[$0] }
+        } ?? plan.remaining(appVM.dueNotes)
         let currentIndex = cursor.index(count: notes.count)
         let current = notes[safe: currentIndex]
 
         VStack(spacing: 0) {
-            header(index: currentIndex, count: notes.count, current: current)
-            HStack {
-                Picker("复习节奏", selection: $plan.mode) {
-                    ForEach(DailyPlan.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
-                Spacer()
-                Text("完成 \(plan.state.completed.count) · 稍后 \(plan.state.deferred.count)").foregroundStyle(palette.textSecondary)
+            ReadingHeader("复习", detail: "待复习 \(notes.count) 条") {
+                if let finish {
+                    Button("返回列表", systemImage: "chevron.left", action: finish).keyboardShortcut(.cancelAction)
+                } else {
+                    Button("未复习", systemImage: "tray") { appVM.selectedSidebarItem = .unreviewed }
                 Menu {
                     if let current {
+                        Button("AI 出题", systemImage: "sparkles") {
+                            appVM.assistant.start(.quiz, notes: [current])
+                            appVM.assistant.send(appVM, context: modelContext)
+                        }.disabled(appVM.assistant.busy)
+                        Divider()
                         Button("已掌握，不再安排") {
                             if appVM.review(current, grade: .easy, context: modelContext) { plan.complete(current.id, master: true) }
                             else { saveFailed = true }
@@ -53,17 +63,39 @@ struct ReviewView: View {
                         plan.resetExclusions()
                         plan.prepare(appVM.dueNotes)
                     }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
-                    .accessibilityLabel("复习偏好")
-            }.padding(.horizontal, 24).padding(.bottom, 12)
-            Divider()
+                } label: { Label("复习偏好", systemImage: "ellipsis.circle") }.readingIcon("复习偏好")
+                }
+            }.readingColumn()
+            HStack {
+                if selection == nil {
+                    ReadingTabs(options: DailyPlan.Mode.allCases, selection: $plan.mode, label: \.rawValue)
+                } else { Text("所选书摘").font(.headline) }
+                Spacer()
+                Text("完成 \(selection == nil ? plan.state.completed.count : graded.count)  ·  稍后 \(selection == nil ? plan.state.deferred.count : deferred.count)")
+                    .font(.callout).monospacedDigit().foregroundStyle(palette.textSecondary)
+            }.readingColumn()
+            Divider().readingColumn()
+            let completed = selection == nil ? plan.state.completed.count : graded.count
+            if !notes.isEmpty {
+                GeometryReader { geo in
+                    Capsule().fill(palette.accent)
+                        .frame(width: geo.size.width * CGFloat(completed) / CGFloat(completed + notes.count))
+                }.frame(height: 2).readingColumn()
+                    .accessibilityElement().accessibilityLabel("本轮复习进度")
+                    .accessibilityValue("完成 \(completed) 条，剩余 \(notes.count) 条")
+            }
 
             if notes.isEmpty {
-                ContentUnavailableView(
-                    "本轮复习结束",
-                    systemImage: "checkmark.seal",
-                    description: Text("今天已完成 \(plan.state.completed.count) 条，稍后 \(plan.state.deferred.count) 条。")
-                )
+                VStack(spacing: 12) {
+                    ReadingEmpty(title: "本轮复习结束", icon: "checkmark.seal.fill").frame(height: 120)
+                    if let finish {
+                        Button("返回列表", action: finish).flatActionButton()
+                    } else {
+                        Text("今天已完成 \(plan.state.completed.count) 条，稍后 \(plan.state.deferred.count) 条。")
+                        .foregroundStyle(palette.textSecondary)
+                        Button("回到今日阅读") { appVM.selectedSidebarItem = .dashboard }.flatActionButton(height: 34)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if appVM.assistant.visible, appVM.assistant.thread.action == .quiz,
                       appVM.assistant.thread.scope.first == current?.id,
                       appVM.assistant.thread.turns.count < 2 {
@@ -73,11 +105,11 @@ struct ReviewView: View {
                 FlipCardView(note: current, isFlipped: showAnswer)
                     .id(current.id)
                     .onTapGesture { cursor.revealedID = showAnswer ? nil : current.id }
-                    .frame(maxWidth: 740)
-                    .padding(.horizontal, 32)
-                    .padding(.top, 24)
-                Divider()
-                HStack(spacing: 12) {
+                    .readingColumn(width: 720)
+                    .padding(.top, 32)
+                Divider().readingColumn()
+                HStack(spacing: 8) {
+                    if !showAnswer { navigation(index: currentIndex, count: notes.count); Spacer() }
                     if showAnswer {
                         Button {
                             cursor.revealedID = nil
@@ -97,7 +129,7 @@ struct ReviewView: View {
                                     saveFailed = true
                                     return
                                 }
-                                plan.complete(current.id)
+                                if selection == nil { plan.complete(current.id) } else { graded.insert(current.id) }
                                 cursor.didRemove(countBefore: notes.count)
                             }
                         }
@@ -111,7 +143,10 @@ struct ReviewView: View {
                         .keyboardShortcut(.space, modifiers: [])
                     }
                     Button {
-                        if SpacedRepetitionService.snooze(current, context: modelContext) {
+                        if selection != nil {
+                            deferred.insert(current.id)
+                            cursor.didRemove(countBefore: notes.count)
+                        } else if SpacedRepetitionService.snooze(current, context: modelContext) {
                             plan.skip(current.id)
                             cursor.didRemove(countBefore: notes.count)
                         } else {
@@ -124,12 +159,12 @@ struct ReviewView: View {
                     .keyboardShortcut("s", modifiers: [])
                     .accessibilityLabel("稍后复习")
                 }
-                .frame(height: 76)
+                .frame(height: 76).readingColumn(width: 720)
             }
         }
         .tint(palette.accent)
-        .onChange(of: appVM.booksVersion, initial: true) { _, _ in plan.prepare(appVM.dueNotes) }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in plan.prepare(appVM.dueNotes) }
+        .onChange(of: appVM.booksVersion, initial: true) { _, _ in if selection == nil { plan.prepare(appVM.dueNotes) } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in if selection == nil { plan.prepare(appVM.dueNotes) } }
         .onChange(of: plan.mode) { _, _ in cursor = ReviewCursor() }
         .onDisappear { appVM.readingFocus = nil }
         .onChange(of: current?.id, initial: true) { _, _ in
@@ -143,58 +178,36 @@ struct ReviewView: View {
         }
     }
 
-    private func header(index: Int, count: Int, current: ReadingNote?) -> some View {
-        HStack(spacing: 12) {
-            Text("今日复习")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(palette.textPrimary)
-            Text("\(count) 条待复习")
+    private func navigation(index: Int, count: Int) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                cursor.move(-1, count: count)
+            } label: {
+                Label("上一条笔记", systemImage: "chevron.left")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
+            }
+            .disabled(index == 0)
+            .keyboardShortcut(.leftArrow, modifiers: [])
+            .help("上一条笔记")
+
+            Text("\(index + 1) / \(count)")
+                .monospacedDigit()
                 .foregroundStyle(palette.textSecondary)
-            Spacer()
-            if let current {
-                Button("AI 出题", systemImage: "sparkles") {
-                    appVM.assistant.start(.quiz, notes: [current])
-                    appVM.assistant.send(appVM, context: modelContext)
-                }.flatActionButton(height: 30).disabled(appVM.assistant.busy)
-            }
-            if count > 0 {
-                Button {
-                    cursor.move(-1, count: count)
-                } label: {
-                    Label("上一条笔记", systemImage: "chevron.left")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 28, height: 28)
-                }
-                .disabled(index == 0)
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                .help("上一条笔记")
 
-                Text("\(index + 1) / \(count)")
-                    .monospacedDigit()
-                    .foregroundStyle(palette.textSecondary)
-
-                Button {
-                    cursor.move(1, count: count)
-                } label: {
-                    Label("下一条笔记", systemImage: "chevron.right")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 28, height: 28)
-                }
-                .disabled(index == count - 1)
-                .keyboardShortcut(.rightArrow, modifiers: [])
-                .help("下一条笔记")
+            Button {
+                cursor.move(1, count: count)
+            } label: {
+                Label("下一条笔记", systemImage: "chevron.right")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
             }
+            .disabled(index == count - 1)
+            .keyboardShortcut(.rightArrow, modifiers: [])
+            .help("下一条笔记")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 24)
-        .frame(height: 60)
-        .overlay(alignment: .bottom) {
-            if count > 0 {
-                ProgressView(value: Double(appVM.plan.state.completed.count), total: Double(count + appVM.plan.state.completed.count))
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel("本轮复习进度")
-            }
-        }
+        .foregroundStyle(palette.textSecondary)
     }
 }
 

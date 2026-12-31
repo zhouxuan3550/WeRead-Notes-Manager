@@ -20,33 +20,31 @@ struct AssistantPreferences: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("本月  \(calls) 次  ·  \(tokens.formatted()) tokens  ·  估算 ¥\(cost, specifier: "%.3f")")
-                .monospacedDigit().font(.headline)
+        VStack(alignment: .leading, spacing: 0) {
+            PreferenceRow(title: "本月用量", subtitle: "\(calls) 次调用  ·  \(tokens.formatted()) tokens") {
+                Text("估算 ¥\(cost, specifier: "%.3f")").monospacedDigit()
+            }
             if provider != .ollama {
-                HStack {
-                    Text("\(provider.label) 综合单价（元 / 千 tokens）")
-                    Spacer()
+                Divider()
+                PreferenceRow(title: "\(provider.label) 综合单价", subtitle: "元 / 千 tokens，未设单价时不计费用") {
                     TextField("未设置", value: $price, format: .number.precision(.fractionLength(0...6)))
-                        .frame(width: 92)
+                        .preferenceField(width: 110).accessibilityLabel("每千 tokens 单价")
                 }
-                HStack {
-                    Text("云端月预算（元，0 不限制）")
-                    Spacer()
-                    TextField("不限", value: $budget, format: .number).frame(width: 92)
+                Divider()
+                PreferenceRow(title: "云端月预算（元）", subtitle: "0 表示不限。按用量或文本长度估算，不是账单硬上限。") {
+                    TextField("不限", value: $budget, format: .number)
+                        .preferenceField(width: 110).accessibilityLabel("云端月预算")
                 }
-                Text("按自填单价预估，未设单价时不计费用。按返回用量或文本长度估算，非账单硬上限。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
-            Toggle("每天首次进入首页时生成洞察", isOn: Binding(
-                get: { dailyEnabled && dailyProvider == provider.rawValue },
-                set: { dailyEnabled = $0; dailyProvider = $0 ? provider.rawValue : "" }
-            ))
-            Text("开启后，每天最多自动向 \(provider.label) 发送 6 条书摘及想法。关闭不影响手动生成。")
-                .font(.caption).foregroundStyle(.secondary)
+            PreferenceRow(title: "每天首次进入首页时生成洞察",
+                          subtitle: "开启后，每天最多自动向 \(provider.label) 发送 6 条书摘及想法。关闭不影响手动生成。") {
+                Toggle("每日洞察", isOn: Binding(
+                    get: { dailyEnabled && dailyProvider == provider.rawValue },
+                    set: { dailyEnabled = $0; dailyProvider = $0 ? provider.rawValue : "" }
+                )).labelsHidden().toggleStyle(.switch)
+            }
         }
-        .padding(18)
         .onChange(of: budget) { if budget < 0 { budget = 0 } }
         .onChange(of: price) { if price < 0 { price = 0 } }
     }

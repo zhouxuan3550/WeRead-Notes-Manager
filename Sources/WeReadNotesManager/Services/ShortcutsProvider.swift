@@ -67,7 +67,7 @@ struct DueNotesCountIntent: AppIntent {
 
     @MainActor
     private func countDueNotes() async -> Int {
-        guard let context = try? ModelContainer(for: Book.self, ReadingNote.self, ImportRecord.self, Tag.self, BookSummary.self).mainContext else {
+        guard let context = try? LibraryStore.shortcutStore().mainContext else {
             return 0
         }
         let descriptor = FetchDescriptor<ReadingNote>(
@@ -98,7 +98,7 @@ struct RandomNoteIntent: AppIntent {
 
     @MainActor
     private func pickRandomNote() async -> ReadingNote? {
-        guard let context = try? ModelContainer(for: Book.self, ReadingNote.self, ImportRecord.self, Tag.self, BookSummary.self).mainContext else {
+        guard let context = try? LibraryStore.shortcutStore().mainContext else {
             return nil
         }
         var descriptor = FetchDescriptor<ReadingNote>(

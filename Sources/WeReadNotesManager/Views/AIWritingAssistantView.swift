@@ -17,16 +17,24 @@ struct AIWritingAssistantView: View {
 
     @Query(filter: #Predicate<AIGeneratedResult> { $0.taskID == "writing.32" },sort:\AIGeneratedResult.createdAt,order:.reverse)
     private var drafts: [AIGeneratedResult]
-    @Query(sort:\WritingCard.updatedAt,order:.reverse) private var cards: [WritingCard]
+    @State var materialLibrary = false
     @State private var saved = WritingDocument()
+    @State private var insertTurn: AssistantTurn?
+    @State private var removing: BookPassage?
+    @State private var exportKind: String?
+    private var exportCopy: WritingDocument { document.forExport(appVM.activeNoteMap) }
     @State private var partial = ""
     private var selectedGenre: WritingGenre { WritingGenre(rawValue:document.genre) ?? .essay }
     private var topic: String { document.topic }
     @State private var document = WritingDocument()
     private var output: String { document.body }
     @State private var isGenerating = false
+    @State private var review: WritingDocument?
+    @State private var generation: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var relatedNotes: [ReadingNote] = []
+    @State private var showingNotes = false
+    @State private var findingNotes = false
     @State private var expandedNoteIDs: Set<UUID> = []
     @State private var saveStatus: String?
 
@@ -66,12 +74,12 @@ struct AIWritingAssistantView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Label("写作工作台", systemImage: "square.and.pencil")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(palette.textPrimary, palette.accent)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .trailing) {
+            ReadingHeader(materialLibrary ? "写作素材" : "写作") {
+                if !materialLibrary && insertTurn == nil { draftTools }
+                Button(materialLibrary ? "返回文稿" : "素材库", systemImage: materialLibrary ? "chevron.left" : "rectangle.stack") {
+                    materialLibrary.toggle()
+                }.buttonStyle(.plain).disabled(isGenerating || insertTurn != nil)
+                if !materialLibrary && (!topic.isEmpty || !document.sources.isEmpty || !output.isEmpty) {
                     Menu {
                         ForEach([ReadingAction.pitches, .outline, .quotes]) { action in
                             Button(action.rawValue) {
@@ -81,26 +89,88 @@ struct AIWritingAssistantView: View {
                             }
                         }
                     } label: { Label("写作灵感", systemImage: "sparkles") }
-                    .fixedSize().disabled(document.sources.isEmpty && (topic.isEmpty ? appVM.allNotes.isEmpty : relatedNotes.isEmpty))
+                    .readingIcon("写作灵感").disabled(document.sources.isEmpty && (topic.isEmpty ? appVM.allNotes.isEmpty : relatedNotes.isEmpty))
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            Divider()
-            HSplitView {
-                configPanel.disabled(isGenerating)
-                    .frame(minWidth: 276, idealWidth: 300, maxWidth: 420)
-                outputPanel
-                    .frame(minWidth: 340)
+            }
+            .readingColumn()
+            Divider().readingColumn()
+            if materialLibrary {
+                WritingCardsView { card in
+                    document.insert(card, from: appVM.activeNoteMap)
+                    materialLibrary = false
+                    _ = persist()
+                }
+            } else if let turn = insertTurn {
+                DraftInsertion(title: turn.question, ids: turn.sources, answer: turn.answer,
+                    versions: turn.sourceVersions ?? [:], current: document,
+                    apply: { document = $0; _ = persist() }, close: { insertTurn = nil })
+            } else {
+                outputPanel.readingColumn(width: 760)
             }
         }
-        .frame(minWidth: 680, minHeight: 560)
+        .foregroundStyle(palette.textPrimary)
         .background(palette.background)
+        .sheet(item: $review) { snapshot in
+            WritingApproval(draft: snapshot, automatic: document.sources.isEmpty) { prompt, provider, model in
+                guard !isGenerating else { return }
+                isGenerating = true
+                generation = Task { await generate(snapshot, prompt, provider, model) }
+            } build: { buildPrompt(notes: $0) }
+        }
+        .onChange(of: appVM.incomingDraft, initial: true) {
+            guard let draft = appVM.incomingDraft else { return }
+            if persist() {
+                materialLibrary = false
+                document = draft
+                saved = draft
+                saveStatus = "已保存到本机"
+            }
+            appVM.incomingDraft = nil
+        }
+        .confirmationDialog("从素材移除？正文已插入的内容不会删除。", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { row in
+            Button("移除素材，保留正文为带署名的普通文字") {
+                document.checkpoint()
+                document.sources.removeAll { $0.id == row.id }
+            }
+            Button("保留引用", role: .cancel) {}
+        }
+        .sheet(isPresented: Binding(get: { exportKind != nil }, set: { if !$0 { exportKind = nil } })) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("核对出处 · " + (exportKind ?? "")).font(.headline)
+                Text("文末略过已删除的来源。正文里已插入的文字仍会保留，请核对。")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let checks = document.checks(appVM.activeNoteMap)
+                        ForEach(checks.indices, id: \.self) { i in Text(checks[i]) }
+                        Divider()
+                        Text(exportCopy.markdown).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Button("返回") { exportKind = nil }
+                    Spacer()
+                    Button("继续") {
+                        let kind = exportKind
+                        exportKind = nil
+                        DispatchQueue.main.async {
+                            switch kind {
+                            case "Word": exportWord()
+                            case "复制 Markdown": copyAsMarkdown()
+                            case "存为笔记": saveAsNote()
+                            default: exportMarkdown()
+                            }
+                        }
+                    }
+                }
+            }.padding().frame(width: 600, height: 440)
+        }
         .onChange(of: document) { _,_ in if document != saved { saveStatus = nil } }
         .task(id: document) {
             guard !isGenerating, document != saved else { return }
             do { try await Task.sleep(for:.milliseconds(850)); _ = persist() } catch {}
         }
-        .onDisappear { _ = persist() }
+        .onDisappear { generation?.cancel(); _ = persist() }
     }
 
     private func persist() -> Bool {
@@ -117,7 +187,7 @@ struct AIWritingAssistantView: View {
         document.sources.append(passage)
     }
     private var draftTools: some View {
-        HStack {
+        HStack(spacing: 14) {
             Menu("草稿") {
                 Button("新建文稿") { if persist() { document = WritingDocument(); saved = document; saveStatus = nil } }
                 ForEach(drafts) { item in
@@ -134,25 +204,22 @@ struct AIWritingAssistantView: View {
                     Button(version.date.formatted() + " · " + String(version.body.prefix(12))) { document.restore(version) }
                 }
             }
-            Menu("素材 \(document.sources.count)") {
+            Menu(document.sources.isEmpty ? "选材" : "引用 \(document.sources.count)") {
                 ForEach(document.sources) { row in
                     Menu(String(row.text.prefix(15))) {
-                        Button("插入原文") { document.body += "\n> \(row.text)\n《\(row.label)》\n" }
-                        Button("移除") { document.sources.removeAll { $0.id == row.id } }
+                        Button("插入原文与署名") { document.body += "\n" + row.quotation + "\n" }
+                            .disabled(appVM.activeNoteMap[row.id] == nil)
+                        Button("补入署名") { document.body += row.credit }
+                        Button("移除") { removing = row }
                     }
                 }
                 Divider()
-                ForEach(cards.prefix(50)) { card in
-                    Button(String(card.coreIdea.prefix(20))) {
-                        document.body += "\n" + card.coreIdea + "\n"
-                        if let n = appVM.activeNoteMap[card.noteID] { include(n) }
-                    }
-                }
+                Button("浏览素材库…") { materialLibrary = true }
             }
-            if let text = appVM.assistant.thread.turns.last?.answer {
-                Button("插入 AI 回答",systemImage:"sparkles") { document.body += "\n" + text }.labelStyle(.iconOnly).help("插入 AI 回答")
+            if let turn = appVM.assistant.thread.turns.last {
+                Button("插入 AI 回答",systemImage:"sparkles") { insertTurn = turn }.labelStyle(.iconOnly).help("插入 AI 回答")
             }
-        }.controlSize(.small).padding(.horizontal,16).padding(.vertical,8).disabled(isGenerating)
+        }.fixedSize().disabled(isGenerating)
     }
 
     private func exportWord() {
@@ -160,123 +227,58 @@ struct AIWritingAssistantView: View {
         panel.allowedContentTypes = [ExportFormat.docx.contentType]
         panel.nameFieldStringValue = "树懒书摘.docx"
         if panel.runModal() == .OK, let url = panel.url {
-            do { try ExportDocumentBuilder.word(document.markdown).write(to:url,options:.atomic) }
+            do { try ExportDocumentBuilder.word(exportCopy.markdown).write(to:url,options:.atomic) }
             catch { errorMessage = error.localizedDescription }
         }
     }
 
-    // MARK: - 左侧配置
+    // MARK: - 引用选择
 
     private var configPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("文章类型")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("相关书摘")
                     .font(.headline)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                    ForEach(WritingGenre.allCases) { genre in
-                        let selected = selectedGenre == genre
-                        Button {
-                            document.genre = genre.rawValue
-                        } label: {
-                            Label(genre.rawValue, systemImage: genre.systemImage)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
-                                .frame(maxWidth: .infinity, minHeight: 32)
-                                .background(selected ? palette.selectionBackground : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(genre.subtitle)
-                    }
-                }
+                Spacer()
+                Text("\(relatedNotes.count) 条")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
             }
-
-            // 主题输入
-            VStack(alignment: .leading, spacing: 6) {
-                Text(topicLabel)
-                    .font(.headline)
-                TextField(topicPlaceholder, text: $document.topic, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(2...4)
-                    .padding(8)
-                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel(topicLabel)
-                    .task(id: topic) {
-                        relatedNotes = []
-                        guard !topic.isEmpty else { return }
-                        do {
-                            try await Task.sleep(for: .milliseconds(300))
-                            let matches = try await LibrarySearch.matches(appVM.allNotes, query: topic, limit: 30)
-                            try Task.checkCancellation()
-                            relatedNotes = matches
-                        } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
-                    }
-            }
-
-            // 相关笔记
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("相关书摘")
-                        .font(.headline)
-                    Spacer()
-                    Text("\(relatedNotes.count) 条")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(relatedNotes.prefix(30)) { note in
-                            HStack(alignment:.top) {
-                                Button {
-                                    if document.sources.contains(where:{ $0.id == note.id }) {
-                                        document.sources.removeAll { $0.id == note.id }
-                                    } else { include(note) }
-                                } label: {
-                                    Image(systemName:document.sources.contains(where:{ $0.id == note.id }) ? "checkmark.circle.fill" : "plus.circle")
-                                        .foregroundStyle(palette.accent)
-                                }.buttonStyle(.plain).help("添加或移除引用").accessibilityLabel("添加或移除引用")
-                                RelatedNoteRow(
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(relatedNotes.prefix(30)) { note in
+                        HStack(alignment:.top) {
+                            Button {
+                                if document.sources.contains(where:{ $0.id == note.id }) {
+                                    showingNotes = false
+                                    removing = document.sources.first { $0.id == note.id }
+                                } else { include(note) }
+                            } label: {
+                                Image(systemName:document.sources.contains(where:{ $0.id == note.id }) ? "checkmark.circle.fill" : "plus.circle")
+                                    .foregroundStyle(palette.accent)
+                            }.buttonStyle(.plain).help("添加或移除引用").accessibilityLabel("添加或移除引用")
+                            RelatedNoteRow(
                                 note: note,
                                 expanded: expandedNoteIDs.contains(note.id),
                                 toggle: { toggleExpand(note) }
                             )
                             .draggable(note.id.uuidString)
                             .contextMenu { Button("加入文稿") { include(note) } }
-                            }
-                        }
-                        if relatedNotes.isEmpty {
-                            Text(topic.isEmpty ? "暂无引用笔记" : "没有匹配的笔记")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                                .padding(.vertical, 20)
-                                .frame(maxWidth: .infinity)
                         }
                     }
-                }
-                .frame(maxHeight: .infinity)
-            }
-
-            // 生成按钮
-            Button {
-                Task { await generate() }
-            } label: {
-                HStack(spacing: 8) {
-                    if isGenerating {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "wand.and.stars")
+                    if findingNotes { ProgressView().frame(maxWidth: .infinity) }
+                    else if relatedNotes.isEmpty {
+                        Text("没有匹配的笔记")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.vertical, 20)
+                            .frame(maxWidth: .infinity)
                     }
-                    Text(isGenerating ? "生成中..." : "开始生成")
-                        .fontWeight(.semibold)
                 }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(TactileButtonStyle(isAccent: true, cornerRadius: 8, minHeight: 36))
-            .disabled(isGenerating || topic.isEmpty || (relatedNotes.isEmpty && document.sources.isEmpty))
+            .frame(maxHeight: .infinity)
         }
-        .padding(16)
+        .padding(16).frame(width: 360, height: 360)
         .background(palette.surface)
     }
 
@@ -289,22 +291,66 @@ struct AIWritingAssistantView: View {
         }
     }
 
-    private var topicPlaceholder: String {
-        switch selectedGenre {
-        case .wechat,.red,.voice,.essay: return "例如：不确定性"
-        case .article: return "例如：成长与自我欺骗"
-        case .actions: return "例如：时间管理"
-        case .review: return "例如：思考，快与慢"
-        }
+    private var topicField: some View {
+        TextField(topicLabel, text: $document.topic, prompt: Text(topicLabel).foregroundColor(palette.textSecondary), axis: .vertical)
+            .textFieldStyle(.plain).lineLimit(1...3)
+            .font(.system(size: 24, weight: .semibold, design: .serif))
+            .accessibilityLabel(topicLabel)
+            .disabled(isGenerating)
+            .task(id: topic) {
+                relatedNotes = []
+                findingNotes = !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard findingNotes else { return }
+                defer { if !Task.isCancelled { findingNotes = false } }
+                do {
+                    try await Task.sleep(for: .milliseconds(300))
+                    let matches = try await LibrarySearch.matches(appVM.allNotes, query: topic, limit: 30)
+                    try Task.checkCancellation()
+                    relatedNotes = matches
+                } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+            }
     }
-
-    // MARK: - 右侧输出
 
     private var outputPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("正文")
-                    .font(.headline)
+            topicField.padding(.top, 26).padding(.bottom, 10)
+            HStack(spacing: 18) {
+                Menu {
+                    Picker("文章类型", selection: Binding(get: { selectedGenre }, set: { document.genre = $0.rawValue })) {
+                        ForEach(WritingGenre.allCases) { genre in
+                            Label(genre.rawValue, systemImage: genre.systemImage).tag(genre)
+                        }
+                    }
+                } label: { Label(selectedGenre.rawValue, systemImage: "chevron.down") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("文章类型").disabled(isGenerating)
+                if !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(findingNotes ? "匹配中…" : "相关书摘 \(relatedNotes.count)", systemImage: "text.book.closed") {
+                        showingNotes = true
+                    }.popover(isPresented: $showingNotes) { configPanel }.disabled(isGenerating)
+                    Spacer()
+                    if isGenerating {
+                        Button("停止", systemImage: "stop.circle") { generation?.cancel() }
+                    } else {
+                        Button("生成初稿…", systemImage: "sparkles") {
+                            var snapshot = document
+                            if snapshot.sources.isEmpty { snapshot.sources = relatedNotes.compactMap(BookPassage.init) }
+                            guard let current = verified(snapshot) else {
+                                errorMessage = "引用已变更，请重新选材。"
+                                return
+                            }
+                            review = current
+                        }.foregroundStyle(palette.accent)
+                        .help("先核对发送内容，再生成初稿")
+                        .disabled(document.sources.isEmpty && (findingNotes || relatedNotes.isEmpty))
+                    }
+                }
+            }.frame(height: 32).buttonStyle(.plain).foregroundStyle(palette.textSecondary)
+            Divider().padding(.vertical, 14)
+            editor
+            Divider()
+            HStack(spacing: 14) {
+                Text("\(output.count) 字").monospacedDigit().foregroundStyle(palette.textSecondary)
+                if let saveStatus { Text(saveStatus).font(.caption).foregroundStyle(palette.textSecondary).lineLimit(1) }
                 Spacer()
                 if !output.isEmpty && !isGenerating {
                     Button {
@@ -317,9 +363,9 @@ struct AIWritingAssistantView: View {
                     .help("复制到剪贴板")
 
                     Menu {
-                        Button("导出 Word",action:exportWord)
+                        Button("导出 Word") { exportKind = "Word" }
                         Button {
-                            copyAsMarkdown()
+                            exportKind = "复制 Markdown"
                         } label: {
                             Label("复制为 Markdown", systemImage: "doc.richtext")
                         }
@@ -348,14 +394,14 @@ struct AIWritingAssistantView: View {
                     .frame(width: 32)
 
                     Button {
-                        saveAsNote()
+                        exportKind = "存为笔记"
                     } label: {
                         Label("存为笔记", systemImage: "tray.and.arrow.down")
                     }
                     .flatActionButton(.accent, height: 32)
 
                     Button {
-                        exportMarkdown()
+                        exportKind = "Markdown"
                     } label: {
                         Label("导出", systemImage: "square.and.arrow.up")
                     }
@@ -364,35 +410,31 @@ struct AIWritingAssistantView: View {
                     .help("导出 Markdown")
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .frame(height: 64)
+        }
+    }
 
-            Divider()
-
-            draftTools
-            if let errorMessage { Text(errorMessage).foregroundStyle(palette.error).padding(.horizontal) }
-            if isGenerating {
-                ScrollView { Text(partial.isEmpty ? "正在生成…" : partial).textSelection(.enabled).padding() }
-            } else {
-                TextEditor(text:$document.body).font(.system(size:16)).lineSpacing(6).padding(12)
-                    .scrollContentBackground(.hidden).accessibilityLabel("文稿正文")
-                    .dropDestination(for:String.self) { strings,_ in
-                        var handled = false
-                        for value in strings {
-                            if let id = UUID(uuidString:value),let note = appVM.activeNoteMap[id] { include(note); handled = true }
-                        }
-                        return handled
+    @ViewBuilder private var editor: some View {
+        if let errorMessage { Text(errorMessage).foregroundStyle(palette.error).padding(.horizontal) }
+        if isGenerating {
+            ScrollView { Text(partial.isEmpty ? "正在生成…" : partial).textSelection(.enabled).padding() }
+        } else {
+            TextEditor(text: $document.body).font(.system(size: 17)).lineSpacing(8)
+                .overlay(alignment: .topLeading) {
+                    if output.isEmpty {
+                        Text("写下此刻的想法…").font(.system(size: 17))
+                            .foregroundStyle(palette.textSecondary).padding(.leading, 5)
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
-            }
-            if let saveStatus {
-                HStack {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(palette.success)
-                    Text(saveStatus)
-                        .font(.caption)
                 }
-                .padding(12)
-            }
+                .scrollContentBackground(.hidden).accessibilityLabel("文稿正文")
+                .dropDestination(for:String.self) { strings,_ in
+                    var handled = false
+                    for value in strings {
+                        if let id = UUID(uuidString:value),let note = appVM.activeNoteMap[id] { include(note); handled = true }
+                    }
+                    return handled
+                }
         }
     }
 
@@ -406,31 +448,44 @@ struct AIWritingAssistantView: View {
         }
     }
 
-    private func generate() async {
+    private func verified(_ snapshot: WritingDocument) -> WritingDocument? {
+        var current = snapshot
+        let map = appVM.activeNoteMap
+        current.sources = snapshot.sources.compactMap { map[$0.id].flatMap(BookPassage.init) }
+        guard !current.sources.isEmpty, current.sources.map(\.fullText) == snapshot.sources.map(\.fullText) else { return nil }
+        return current
+    }
+
+    private func generate(_ snapshot: WritingDocument, _ prompt: String, _ provider: AIProvider, _ model: String) async {
         errorMessage = nil
-        guard !isGenerating else { return }
-        document.checkpoint()
-        guard persist() else { return }
         partial = ""
-        isGenerating = true
-        defer { isGenerating = false }
+        defer { isGenerating = false; generation = nil }
         do {
-            var draft = document
-            if draft.sources.isEmpty { draft.sources = relatedNotes.compactMap(BookPassage.init) }
-            guard draft.sources.allSatisfy({ appVM.activeNoteMap[$0.id] != nil }) else {
-                throw AIChatServiceError.requestFailed("引用的书摘已被移除，请重新选材。")
-            }
-            guard !draft.sources.isEmpty else { throw AIChatServiceError.emptyResponse }
+            try Task.checkCancellation()
             let service = try AIChatService.configured()
-            for try await chunk in service.askStream(input:buildPrompt(notes:draft.materials)) {
+            guard service.provider == provider, service.model == model, verified(snapshot)?.sources == snapshot.sources,
+                  snapshot.id == document.id, snapshot.body == document.body, snapshot.topic == topic else {
+                throw AIChatServiceError.requestFailed("模型、原稿或引用已变化，请重新核对。")
+            }
+            document.checkpoint()
+            guard persist() else { return }
+            var draft = document
+            draft.sources = snapshot.sources
+            for try await chunk in service.askStream(input: prompt) {
+                try Task.checkCancellation()
                 partial += chunk
             }
+            try Task.checkCancellation()
+            guard document.id == draft.id, verified(snapshot)?.sources == snapshot.sources else {
+                throw AIChatServiceError.requestFailed("原稿或引用已变化，未覆盖文稿。")
+            }
             guard !partial.isEmpty else { throw AIChatServiceError.emptyResponse }
-            draft.body = partial
+            draft.body = "AI 归纳（待核对）\n" + DraftCredits.resolve(partial, order: draft.sources.map(\.id),
+                map: Dictionary(draft.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
             document = draft
             _ = persist()
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -512,7 +567,7 @@ struct AIWritingAssistantView: View {
 
     private func saveAsNote() {
         do {
-            try document.saveAsNote(context: modelContext)
+            try exportCopy.saveAsNote(context: modelContext)
             saveStatus = "已存为笔记"
         } catch {
             saveStatus = "保存失败：\(error.localizedDescription)"
@@ -526,7 +581,7 @@ struct AIWritingAssistantView: View {
         panel.nameFieldStringValue = "AI-写作-\(Date().shortString).md"
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                try document.markdown.write(to: url, atomically: true, encoding: .utf8)
+                try exportCopy.markdown.write(to: url, atomically: true, encoding: .utf8)
                 saveStatus = "已导出到 \(url.lastPathComponent)"
             } catch { saveStatus = "导出失败：" + error.localizedDescription }
         }
@@ -599,7 +654,7 @@ struct AIWritingAssistantView: View {
 
     // MARK: - 渲染辅助
 
-    private func renderAsMarkdown() -> String { document.markdown }
+    private func renderAsMarkdown() -> String { exportCopy.markdown }
 
     private func renderAsHTML() -> String {
         let escaped = output

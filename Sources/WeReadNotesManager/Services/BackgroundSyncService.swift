@@ -1,3 +1,4 @@
+import Observation
 import Foundation
 import SwiftData
 import os
@@ -11,8 +12,11 @@ import UserNotifications
 ///
 /// 未来如果想做真正的后台同步，需要把同步逻辑搬到 App Extension target 里。
 @MainActor
+@Observable
 final class BackgroundSyncService {
     static let shared = BackgroundSyncService()
+    private(set) var reminderIssue: String?
+    private var attempt = UUID()
 
     nonisolated private static let logger = Logger(subsystem: "com.weread.notesmanager", category: "backgroundSync")
     private let reminderHour = 21
@@ -55,15 +59,20 @@ final class BackgroundSyncService {
 
     /// 调度下一次"提醒用户同步"的本地通知。
     func cancelReminder() {
+        attempt = UUID()
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.reminderID])
     }
 
     func scheduleNextSync() {
+        reminderIssue = nil
+        attempt = UUID()
+        let ticket = attempt
         let center = UNUserNotificationCenter.current()
         
         // 先检查当前授权状态
         center.getNotificationSettings { settings in
             Task { @MainActor in
+                guard self.attempt == ticket else { return }
                 switch settings.authorizationStatus {
                 case .authorized, .provisional:
                     self.scheduleDailyReminder()
@@ -71,23 +80,30 @@ final class BackgroundSyncService {
                     // 请求授权
                     center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                         Task { @MainActor in
+                            guard self.attempt == ticket else { return }
                             if granted {
                                 self.scheduleDailyReminder()
                             } else {
-                                UserDefaults.standard.set(false, forKey: "syncReminder")
+                                self.failReminder()
                             }
                         }
                     }
                 case .denied:
-                    UserDefaults.standard.set(false, forKey: "syncReminder")
+                    self.failReminder()
                 @unknown default:
-                    break
+                    self.failReminder()
                 }
             }
         }
     }
 
+    private func failReminder(_ reason: String = "通知未获授权。请在系统设置中允许通知后重新开启提醒。") {
+        reminderIssue = reason
+        UserDefaults.standard.set(false, forKey: "syncReminder")
+    }
+
     private func scheduleDailyReminder() {
+        let ticket = attempt
         guard UserDefaults.standard.bool(forKey: "syncReminder") else { return }
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.reminderID])
@@ -111,6 +127,9 @@ final class BackgroundSyncService {
         center.add(request) { error in
             if let error {
                 AppLog.error("调度后台提醒失败", error: error, category: .general)
+                Task { @MainActor in
+                    if self.attempt == ticket { self.failReminder("提醒创建失败，请重新开启后再试。") }
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ struct BatchOperationToolbar: View {
     @Environment(\.themePalette) private var palette
     let selectedNotes: [ReadingNote]
     let onClear: () -> Void
+    let start: () -> Void
 
     @State private var showTagPicker = false
     @State private var showMovePicker = false
@@ -19,27 +20,28 @@ struct BatchOperationToolbar: View {
     @State private var showExportChoice = false
     @State private var showStackPreview = false
     @State private var statusMessage: String?
+    @State private var failure: String?
+    @State private var retryFormat: String?
 
     var body: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                // 选中数徽章
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(palette.accent)
-                    Text("已选 \(selectedNotes.count) 条")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Image(systemName: "rectangle.stack")
-                        .font(.system(size: 10))
-                        .foregroundStyle(palette.accent)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(palette.accent.opacity(0.18)))
-                .onTapGesture {
-                    showStackPreview.toggle()
-                }
+            HStack(spacing: 8) {
+                Button { showStackPreview.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(palette.accent)
+                        Text("已选 \(selectedNotes.count) 条")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Image(systemName: "rectangle.stack")
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(palette.accent.opacity(0.18)))
+                }.buttonStyle(.plain).help("预览所选书摘")
+                .disabled(selectedNotes.isEmpty)
                 .popover(isPresented: $showStackPreview, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -81,20 +83,20 @@ struct BatchOperationToolbar: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 64)
+                .frame(width: 28).help("收藏")
 
-                // 复习
-                Button {
-                    if appVM.batchMarkReviewed(selectedNotes, context: modelContext) {
-                        onClear()
-                    } else {
-                        statusMessage = "未能保存复习进度，请重试"
+                Menu {
+                    Button("开始复习所选书摘", action: start)
+                    Button("标记为已复习（到期项按良好计）") {
+                        if appVM.batchMarkReviewed(selectedNotes, context: modelContext) {
+                            onClear()
+                        } else {
+                            retryFormat = nil
+                            failure = "未能保存复习进度，请重试"
+                        }
                     }
-                } label: {
-                    Label("复习", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(TactileButtonStyle(isAccent: false, cornerRadius: 6, minHeight: 28))
+                } label: { Label("复习所选", systemImage: "rectangle.stack") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).readingIcon("复习所选")
 
                 // 标签
                 Button {
@@ -103,7 +105,7 @@ struct BatchOperationToolbar: View {
                     Label("标签", systemImage: "tag.fill")
                         .font(.system(size: 12))
                 }
-                .flatActionButton(height: 32)
+                .buttonStyle(.plain).readingIcon("标签")
 
                 // 移书
                 if appVM.selectedBook == nil {
@@ -113,7 +115,7 @@ struct BatchOperationToolbar: View {
                         Label("移到", systemImage: "folder.fill")
                             .font(.system(size: 12))
                     }
-                    .flatActionButton(height: 32)
+                    .buttonStyle(.plain).readingIcon("移到")
                 }
 
                 // 复制
@@ -123,7 +125,7 @@ struct BatchOperationToolbar: View {
                     Label("复制", systemImage: "doc.on.doc")
                         .font(.system(size: 12))
                 }
-                .flatActionButton(height: 32)
+                .buttonStyle(.plain).readingIcon("复制")
 
                 // 导出
                 Menu {
@@ -139,7 +141,7 @@ struct BatchOperationToolbar: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 68)
+                .frame(width: 28).help("导出")
 
                 // AI
                 Menu {
@@ -152,12 +154,12 @@ struct BatchOperationToolbar: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 48)
+                .frame(width: 28).help("AI")
 
                 Spacer()
 
                 // 取消选择
-                Button("取消", action: onClear)
+                Button("清空", action: onClear)
                     .font(.system(size: 12))
                     .buttonStyle(.plain)
                     .foregroundStyle(palette.textSecondary)
@@ -169,11 +171,13 @@ struct BatchOperationToolbar: View {
                     Label("删除", systemImage: "trash")
                         .font(.system(size: 12))
                 }
-                .flatActionButton(height: 32)
+                .buttonStyle(.plain).readingIcon("删除")
                 .tint(palette.error)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .disabled(selectedNotes.isEmpty)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .padding(.vertical, 12)
 
             if let statusMessage {
                 Text(statusMessage)
@@ -184,13 +188,14 @@ struct BatchOperationToolbar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(palette.surfaceElevated.opacity(0.95))
-        .overlay(
-            Rectangle()
-                .fill(palette.borderSubtle)
-                .frame(height: 1),
-            alignment: .top
-        )
+        .alert("操作未完成", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            if let format = retryFormat {
+                Button("重新选择位置") {
+                    DispatchQueue.main.async { format == "JSON" ? exportJSON() : exportMarkdown() }
+                }
+            }
+            Button("关闭", role: .cancel) {}
+        } message: { Text(failure ?? "") }
         .sheet(isPresented: $showTagPicker) {
             BatchTagPickerSheet(selectedNotes: selectedNotes)
         }
@@ -206,19 +211,11 @@ struct BatchOperationToolbar: View {
             titleVisibility: .visible
         ) {
             Button("移到回收站", role: .destructive) {
-                appVM.batchDeleteNotes(selectedNotes, context: modelContext)
-                onClear()
-            }
-            Button("永久删除", role: .destructive) {
-                for note in selectedNotes {
-                    modelContext.delete(note)
+                if appVM.batchDeleteNotes(selectedNotes, context: modelContext) { onClear() }
                 }
-                try? modelContext.save()
-                onClear()
-            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("「移到回收站」可在回收站中恢复。永久删除不可恢复。")
+            Text("可在 30 天内从回收站恢复。")
         }
     }
 
@@ -240,7 +237,11 @@ struct BatchOperationToolbar: View {
 
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        guard pb.setString(text, forType: .string) else {
+            retryFormat = nil
+            failure = "无法复制到剪贴板，请重试。"
+            return
+        }
         showStatus("已复制 \(selectedNotes.count) 条到剪贴板")
     }
 
@@ -252,8 +253,7 @@ struct BatchOperationToolbar: View {
         panel.nameFieldStringValue = "批量导出-\(Date().shortString).md"
         if panel.runModal() == .OK, let url = panel.url {
             let md = renderMarkdown()
-            try? md.write(to: url, atomically: true, encoding: .utf8)
-            showStatus("已导出 Markdown")
+            write("Markdown", to: url) { Data(md.utf8) }
         }
     }
 
@@ -287,10 +287,18 @@ struct BatchOperationToolbar: View {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            if let data = try? encoder.encode(items) {
-                try? data.write(to: url)
-                showStatus("已导出 JSON")
-            }
+            write("JSON", to: url) { try encoder.encode(items) }
+        }
+    }
+
+    private func write(_ format: String, to url: URL, encode: () throws -> Data) {
+        do {
+            try encode().write(to: url, options: .atomic)
+            showStatus("已导出 " + format)
+        } catch {
+            statusMessage = nil
+            retryFormat = format
+            failure = format + " 导出失败：" + error.localizedDescription
         }
     }
 
@@ -337,6 +345,8 @@ private struct BatchAIChoiceSheet: View {
     let selectedNotes: [ReadingNote]
 
     @State private var isProcessing = false
+    @State private var request: Task<Void, Never>?
+    @State private var thoughts = false
     @State private var resultText = ""
     @State private var errorMessage: String?
 
@@ -347,10 +357,12 @@ private struct BatchAIChoiceSheet: View {
             HStack {
                 Image(systemName: "sparkles")
                     .foregroundStyle(palette.accent)
-                Text("批量 AI 处理")
+                Text("阅读助手 · 所选 \(selectedNotes.count) 条")
                     .font(.headline)
                 Spacer()
-                Button("关闭") { dismiss() }
+                AssistantModelLabel()
+                if isProcessing { Button("停止") { request?.cancel() }.flatActionButton(height: 30) }
+                Button("关闭") { request?.cancel(); dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(16)
@@ -358,6 +370,7 @@ private struct BatchAIChoiceSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    Toggle("附带想法与书评", isOn: $thoughts).disabled(isProcessing)
                     HStack(spacing: 10) {
                         aiButton(title: "总结要点", icon: "doc.text.magnifyingglass") {
                             runAI(.summary)
@@ -403,18 +416,13 @@ private struct BatchAIChoiceSheet: View {
                             } label: {
                                 Label("复制结果", systemImage: "doc.on.doc")
                             }
-                            .flatActionButton(height: 32)
+                            .buttonStyle(.plain)
 
                             Button {
                                 // 存为笔记
-                                let book: Book
-                                if let existing = appVM.books.first {
-                                    book = existing
-                                } else {
-                                    let new = Book(title: "AI 总结")
-                                    modelContext.insert(new)
-                                    book = new
-                                }
+                                let existing = appVM.books.first { $0.title == "AI 总结" }
+                                let book = existing ?? Book(title: "AI 总结")
+                                if existing == nil { modelContext.insert(book) }
                                 let note = ReadingNote(
                                     book: book,
                                     chapter: "AI 批量分析",
@@ -423,7 +431,13 @@ private struct BatchAIChoiceSheet: View {
                                     source: "ai-batch"
                                 )
                                 modelContext.insert(note)
-                                try? modelContext.save()
+                                guard SafePersistence.save(modelContext, label: "batchAI") else {
+                                    modelContext.delete(note)
+                                    if existing == nil { modelContext.delete(book) }
+                                    errorMessage = "未能保存，结果已保留，请重试。"
+                                    return
+                                }
+                                appVM.refreshBooks(context: modelContext)
                                 dismiss()
                             } label: {
                                 Label("存为笔记", systemImage: "tray.and.arrow.down")
@@ -443,6 +457,7 @@ private struct BatchAIChoiceSheet: View {
             }
         }
         .frame(width: 560, height: 480)
+        .onDisappear { request?.cancel() }
     }
 
     private enum AITask { case summary, actions, connections }
@@ -474,7 +489,7 @@ private struct BatchAIChoiceSheet: View {
         let service: AIChatService
         let context: String
         do {
-            context = try AINoteContext.build(selectedNotes)
+            context = try AINoteContext.build(selectedNotes, includeThoughts: thoughts)
             service = try AIChatService.configured()
         } catch {
             errorMessage = error.localizedDescription
@@ -495,15 +510,17 @@ private struct BatchAIChoiceSheet: View {
             prompt = "找出以下笔记之间的关联、相似观点、矛盾之处：\n\n\(context)"
         }
 
-        Task {
-            defer { isProcessing = false }
+        request = Task {
+            defer { isProcessing = false; request = nil }
             do {
+                try Task.checkCancellation()
                 for try await chunk in service.askStream(input: prompt) {
+                    try Task.checkCancellation()
                     resultText += chunk
                 }
             } catch {
                 resultText = ""
-                errorMessage = error.localizedDescription
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
         }
     }
@@ -540,7 +557,7 @@ private struct BatchTagPickerSheet: View {
                         appVM.batchAddTag(tag, to: selectedNotes, context: modelContext)
                         newTagName = ""
                     }
-                    .flatActionButton(height: 32)
+                    .buttonStyle(.plain)
                     .disabled(Tag.normalize(name: newTagName).isEmpty)
                 }
 

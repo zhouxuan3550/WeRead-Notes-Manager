@@ -25,12 +25,11 @@ struct FlipCardView: View {
                 Label(isFlipped ? "我的想法" : "原文摘录",
                       systemImage: isFlipped ? "lightbulb" : "quote.opening")
                     .font(.callout.weight(.medium))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.brandBrown)
                     .fixedSize()
             }
             .padding(.bottom, 16)
 
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if isFlipped {
@@ -47,14 +46,14 @@ struct FlipCardView: View {
                             .foregroundStyle(palette.textSecondary)
                     }
                     Text(note.highlight)
-                        .font(isFlipped ? .serifBody : .serifTitle)
+                        .font(.system(size: isFlipped ? 17 : 25, weight: .medium, design: .serif))
                         .foregroundStyle(isFlipped ? palette.textSecondary : palette.textPrimary)
-                        .lineSpacing(8)
+                        .lineSpacing(10)
                 }
                 .foregroundStyle(palette.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 24)
-                .padding(.horizontal, 12)
+
             }
             .id(isFlipped)
         }
@@ -78,7 +77,8 @@ struct GradeButton: View {
                     .foregroundStyle(palette.textPrimary)
             }
             .font(.body.weight(.medium))
-            .frame(width: 96, height: 36)
+            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            .frame(width: 94, height: 36)
             .background(color.opacity(isHovering ? 0.16 : 0.07), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }

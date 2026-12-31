@@ -6,13 +6,24 @@ enum LibraryStore {
     static var schema: Schema {
         Schema([Book.self, ReadingNote.self, ImportRecord.self, Tag.self, BookSummary.self,
                 AIGeneratedResult.self, TopicCluster.self, WritingCard.self, AIUsageRecord.self,
-                ShareCardPreset.self])
+                ShareCardPreset.self, ReadingProject.self])
     }
 
     static func open(_ url: URL) throws -> ModelContainer {
         let schema = schema
         return try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+        ])
+    }
+
+    // 扩展入口只读，首次升级留给主应用完成快照和迁移。
+    static func shortcutStore(at url: URL = ModelConfiguration(schema: LibraryStore.schema).url) throws -> ModelContainer {
+        guard FileManager.default.fileExists(atPath: url.path), try !SQLiteSnapshot.needsProjectMigration(url) else {
+            throw StoreError.invalid
+        }
+        let schema = schema
+        return try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, url: url, allowsSave: false, cloudKitDatabase: .none)
         ])
     }
 
@@ -41,7 +52,24 @@ enum LibraryStore {
     static func start(at store: URL, recoveryFolder: URL, report: (String) -> Void) throws -> ModelContainer {
         let staged = stagedURL(for: store)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: staged.path) else { return try open(store) }
+        guard fm.fileExists(atPath: staged.path) else {
+            if fm.fileExists(atPath: store.path), try SQLiteSnapshot.needsProjectMigration(store) {
+                try fm.createDirectory(at: recoveryFolder, withIntermediateDirectories: true)
+                let backup = recoveryFolder.appendingPathComponent("before-4.0-" + UUID().uuidString + ".sqlite")
+                try SQLiteSnapshot.save(from: store, to: backup)
+            }
+            return try open(store)
+        }
+        // 新位置没有原库需要回滚，先校验待恢复的独立快照，再移入目标位置。
+        if !fm.fileExists(atPath: store.path) {
+            guard !["-wal", "-shm", "-journal"].contains(where: { fm.fileExists(atPath: store.path + $0) })
+            else { throw StoreError.invalid }
+            try SQLiteSnapshot.validate(staged, requireNotes: true)
+            try fm.moveItem(at: staged, to: store)
+            let restored = try open(store)
+            report("已从备份恢复书摘。")
+            return restored
+        }
         let identity = UUID().uuidString
         let candidate = store.deletingLastPathComponent().appendingPathComponent("restore-" + identity)
         let rollback = recoveryFolder.appendingPathComponent("before-restore-" + identity + ".sqlite")
@@ -102,12 +130,21 @@ enum SQLiteSnapshot {
         }
     }
 
-    private static func validate(_ url: URL) throws {
+    static func needsProjectMigration(_ url: URL) throws -> Bool {
+        var missing = false
+        try withDB(url, flags: SQLITE_OPEN_READONLY) { db in
+            missing = try scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ZREADINGPROJECT'") == "0"
+        }
+        return missing
+    }
+
+    fileprivate static func validate(_ url: URL, requireNotes: Bool = false) throws {
         try withDB(url, flags: SQLITE_OPEN_READONLY) { db in
             guard try scalar(db, "PRAGMA integrity_check") == "ok",
                   try scalar(db, "SELECT COUNT(*) FROM Z_METADATA") == "1"
             else { throw StoreError.invalid }
-            _ = try scalar(db, "SELECT COUNT(*) FROM ZREADINGNOTE")
+            let count = try scalar(db, "SELECT COUNT(*) FROM ZREADINGNOTE")
+            if requireNotes && count == "0" { throw StoreError.empty }
             _ = try scalar(db, "SELECT COUNT(*) FROM ZBOOK")
         }
     }

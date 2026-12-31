@@ -96,12 +96,13 @@ enum AIProvider: String, CaseIterable, Identifiable {
 }
 
 enum AINoteContext {
-    static func build(_ notes: [ReadingNote]) throws -> String {
+    static func build(_ notes: [ReadingNote], includeThoughts: Bool = true) throws -> String {
         let parts = notes.compactMap { note -> String? in
             guard !note.isInTrash, !note.isDemo else { return nil }
+            if !includeThoughts, BookPassage(note)?.allowsExcerptOnly != true { return nil }
             let chapter = note.chapter.map { " · \($0)" } ?? ""
             var text = "【\(note.book?.title ?? "未知")\(chapter)】\n\(note.highlight)"
-            if let thought = note.userNote, !thought.isEmpty {
+            if includeThoughts, let thought = note.userNote, !thought.isEmpty {
                 text += "\n我的想法：\(thought)"
             }
             return text
@@ -183,13 +184,41 @@ struct AIChatService {
         """
         return askStream(input: input)
     }
-    ///
-    /// 用法：
-    /// ```swift
-    /// for try await delta in service.askStream(input: prompt) {
-    ///     answer += delta
-    /// }
-    /// ```
+    func streamRequest(input: String) throws -> URLRequest {
+        guard let url = URL(string: provider.endpoint) else {
+            throw AIChatServiceError.invalidURL
+        }
+
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider == .ollama || !key.isEmpty else { throw AITaskError.noAPIKey }
+        let model = self.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider == .ollama && model.lowercased().hasSuffix("cloud") {
+            throw AIChatServiceError.requestFailed("请选择已下载的 Ollama 本地模型。")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = provider == .ollama ? 240 : 75
+        if provider != .ollama { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model.isEmpty ? provider.defaultModel : model,
+            "messages": [
+                [
+                    "role": "system",
+                    "content": "你是一个帮助用户深度理解阅读笔记的中文阅读伙伴。回答要具体、有判断，不要空泛总结。"
+                ],
+                [
+                    "role": "user",
+                    "content": input
+                ]
+            ],
+            "temperature": 0.7,
+            "max_tokens": AIUsageMeter.outputLimit,
+            "stream": true
+        ])
+        return request
+    }
+
     func askStream(input: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -198,38 +227,7 @@ struct AIChatService {
                 var parser = AIChatResponseParser()
                 do {
                     try Task.checkCancellation()
-                    guard let url = URL(string: provider.endpoint) else {
-                        throw AIChatServiceError.invalidURL
-                    }
-
-                    let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard provider == .ollama || !key.isEmpty else { throw AITaskError.noAPIKey }
-                    let model = self.model.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if provider == .ollama && model.lowercased().hasSuffix("cloud") {
-                        throw AIChatServiceError.requestFailed("请选择已下载的 Ollama 本地模型。")
-                    }
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.timeoutInterval = provider == .ollama ? 240 : 75
-                    if provider != .ollama { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.httpBody = try JSONSerialization.data(withJSONObject: [
-                        "model": model.isEmpty ? provider.defaultModel : model,
-                        "messages": [
-                            [
-                                "role": "system",
-                                "content": "你是一个帮助用户深度理解阅读笔记的中文阅读伙伴。回答要具体、有判断，不要空泛总结。"
-                            ],
-                            [
-                                "role": "user",
-                                "content": input
-                            ]
-                        ],
-                        "temperature": 0.7,
-                        "max_tokens": AIUsageMeter.outputLimit,
-                        "stream": true
-                    ])
-
+                    let request = try streamRequest(input: input)
                     ticket = try await AIUsageMeter.shared.reserve(input, provider: provider)
                     let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: NoAIRedirect())
                     if let httpResponse = response as? HTTPURLResponse, !(200..<300).contains(httpResponse.statusCode) {

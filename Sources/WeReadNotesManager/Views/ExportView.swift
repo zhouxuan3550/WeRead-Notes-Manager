@@ -6,6 +6,7 @@ struct ExportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themePalette) private var palette
 
+    @State private var vault = false
     @State private var exportScope: ExportScope = .all
     @State private var exportFormat: ExportFormat = ExportFormat.allCases.first {
         $0.title == UserDefaults.standard.string(forKey: "defaultExportFormat")
@@ -85,6 +86,7 @@ struct ExportView: View {
 
             HStack {
                 Spacer()
+                Button("更新 Markdown 书库…") { vault = true }.disabled(appVM.allNotes.isEmpty)
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("导出 \(exportFormat.title)", action: prepareExport)
@@ -94,6 +96,7 @@ struct ExportView: View {
         }
         .padding(20)
         .background(palette.background)
+        .sheet(isPresented: $vault) { VaultView() }
         .fileExporter(
             isPresented: $isExporting,
             document: BinaryExportDocument(data: exportPackage.data, type: exportPackage.contentType),

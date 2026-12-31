@@ -16,6 +16,8 @@ struct CrossNoteAskView: View {
     @State private var errorMessage: String?
     @State private var citations: [Citation] = []
     @State private var question = ""
+    @State private var request: Task<Void, Never>?
+    @State private var thoughts = false
 
     enum QuickAction {
         case summarize
@@ -33,40 +35,24 @@ struct CrossNoteAskView: View {
 
             HStack(spacing: 0) {
                 noteSelectionPanel
-                    .frame(width: 264)
+                    .frame(width: 224).disabled(isProcessing)
 
                 Divider()
 
                 aiProcessingPanel
             }
         }
-        .frame(minWidth: 680, minHeight: 560)
+        .onDisappear { request?.cancel() }
         .background(palette.background)
     }
 
     private var header: some View {
-        HStack {
-            Label("AI 助手", systemImage: "sparkles")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(palette.textPrimary, palette.accent)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
+        ReadingHeader("跨书问答", detail: "阅读助手") {
             Button("多轮对话", systemImage: "text.bubble") {
                 appVM.assistant.start(notes: selectedNotes.isEmpty ? (selectedBook?.activeNotes ?? []) : selectedNotes,
                                       title: selectedBook?.title ?? "跨书问答", question: question)
             }.flatActionButton(height: 30).disabled(isProcessing || availableNotes.isEmpty)
-            if isProcessing {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("处理中...")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+            }.readingColumn(width: .infinity)
     }
 
     private var noteSelectionPanel: some View {
@@ -162,6 +148,7 @@ struct CrossNoteAskView: View {
 
     private var aiProcessingPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Toggle("附带想法与书评", isOn: $thoughts).disabled(isProcessing)
             Text("快捷功能")
                 .font(.headline)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 8)], spacing: 8) {
@@ -172,33 +159,12 @@ struct CrossNoteAskView: View {
                 quickAction("润色改写", "wand.and.stars", .rewrite)
                 quickAction("制作闪卡", "rectangle.on.rectangle", .createFlashcards)
             }
-            .disabled(isProcessing || selectedNoteIDs.isEmpty)
+            .disabled(isProcessing || sendable.isEmpty)
 
             Divider()
 
-            HStack {
-                Text("跨书问答")
-                    .font(.headline)
-                Spacer()
-                Text("基于已选的 \(selectedNoteIDs.count) 条笔记")
-                    .font(.callout)
-                    .foregroundStyle(palette.textSecondary)
-            }
-            HStack(alignment: .bottom) {
-                TextEditor(text: $question)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(height: 70)
-                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("跨书问题")
-                Button {
-                    Task { await askWithRAG() }
-                } label: {
-                    Label(isProcessing ? "思考中..." : "提问", systemImage: "paperplane")
-                }
-                .flatActionButton(.accent, height: 32)
-                .disabled(isProcessing || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedNoteIDs.isEmpty)
-            }
+            Text("可用 \(sendable.count) 条 · 提问时最多取 8 条相关书摘")
+                .font(.callout).foregroundStyle(palette.textSecondary)
 
             Divider()
             HStack {
@@ -258,6 +224,8 @@ struct CrossNoteAskView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            AssistantComposer(question: $question, busy: isProcessing, enabled: !sendable.isEmpty,
+                              stop: { request?.cancel() }, send: { request = Task { await askWithRAG() } })
         }
         .padding(16)
     }
@@ -280,6 +248,13 @@ struct CrossNoteAskView: View {
         availableNotes.filter { selectedNoteIDs.contains($0.id) }
     }
 
+    private var sendable: [ReadingNote] {
+        selectedNotes.filter { note in
+            guard let row = BookPassage(note) else { return false }
+            return thoughts || row.allowsExcerptOnly
+        }
+    }
+
     private func performAction(_ action: QuickAction) {
         guard !isProcessing else { return }
 
@@ -288,10 +263,11 @@ struct CrossNoteAskView: View {
         resultText = ""
         citations = []
 
-        Task {
-            defer { isProcessing = false }
+        request = Task {
+            defer { isProcessing = false; request = nil }
             do {
-                let notes = selectedNotes
+                try Task.checkCancellation()
+                let notes = sendable
                 guard !notes.isEmpty else {
                     errorMessage = "没有可发送的笔记"
                     return
@@ -300,19 +276,20 @@ struct CrossNoteAskView: View {
                 let prompt = buildPrompt(for: action, notes: notes)
                 var text = ""
                 for try await delta in service.askStream(input: prompt) {
+                    try Task.checkCancellation()
                     text += delta
                 resultText = text
                 }
                 resultText = text
             } catch {
-                errorMessage = error.localizedDescription
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
         }
     }
 
     private func askWithRAG() async {
-        guard !isProcessing else { return }
-        let notesArray = selectedNotes
+        guard !isProcessing, !Task.isCancelled else { return }
+        let notesArray = sendable
         guard !notesArray.isEmpty else {
             errorMessage = "请先选择笔记"
             return
@@ -322,24 +299,27 @@ struct CrossNoteAskView: View {
         errorMessage = nil
         resultText = ""
         citations = []
-        defer { isProcessing = false }
+        defer { isProcessing = false; request = nil }
 
         do {
             let service = try AIChatService.configured()
             let top = try await LibrarySearch.matches(notesArray, query: question, limit: 8)
-            guard !top.isEmpty else { errorMessage = "所选笔记里没有匹配内容，请调整问题或选取范围。"; return }
+            try Task.checkCancellation()
+            guard !top.isEmpty else { errorMessage = "没有匹配内容，请调整问题或所选范围。"; return }
             let context = try top.enumerated().map { i, note in
-                "[片段 \(i+1)] " + (try AINoteContext.build([note]))
+                "[片段 \(i+1)] " + (try AINoteContext.build([note], includeThoughts: thoughts))
             }.joined(separator: "\n\n")
             let citationMap = Dictionary(uniqueKeysWithValues: top.enumerated().map { ($0.offset + 1, $0.element) })
             var text = ""
             for try await delta in service.askWithContext(question: question, context: context) {
+                try Task.checkCancellation()
                 text += delta
+                resultText = text
             }
             resultText = text
             citations = extractCitations(from: text, noteMap: citationMap)
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -365,7 +345,7 @@ struct CrossNoteAskView: View {
     private func buildPrompt(for action: QuickAction, notes: [ReadingNote]) -> String {
         let notesText = notes.map { note in
             var text = note.highlight
-            if let userNote = note.userNote, !userNote.isEmpty {
+            if thoughts, let userNote = note.userNote, !userNote.isEmpty {
                 text += "\n\n我的想法：\(userNote)"
             }
             return text

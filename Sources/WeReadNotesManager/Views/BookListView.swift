@@ -12,20 +12,38 @@ struct BookListView: View {
     @AppStorage("filterLowNoteBooksOnImport") private var filterLowNoteBooksOnImport = true
     @AppStorage("minNotesPerImportedBook") private var minNotesPerImportedBook = 5
 
-    var body: some View {
-        let visibleBooks = appVM.filteredBooks(
+    @AppStorage("shelf.list") private var list = false
+    @AppStorage("shelf.size") private var width = 108.0
+    @AppStorage("shelf.order") private var order = "最近阅读"
+    @State private var options = false
+    @State private var saveFailed = false
+
+    private var sorted: [Book] {
+        let books = appVM.filteredBooks(
             filterLowNoteBooks: filterLowNoteBooksOnImport,
             minNotesPerBook: minNotesPerImportedBook
         )
+        switch order {
+        case "书名": return books.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case "笔记数量":
+            return books.map { ($0, $0.activeNotes.count) }.sorted { $0.1 > $1.1 }.map(\.0)
+        default:
+            let visited = appVM.plan.recent.compactMap { appVM.activeNoteMap[$0]?.book?.id }
+            let rank = Dictionary(visited.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            return books.sorted { rank[$0.id, default: .max] < rank[$1.id, default: .max] }
+        }
+    }
+
+    var body: some View {
+        let visibleBooks = sorted
         VStack(spacing: 0) {
             toolbar(visibleCount: visibleBooks.count)
-            Divider()
+            Divider().readingColumn(width: .infinity)
             if visibleBooks.isEmpty {
-                ContentUnavailableView {
-                    Label(emptyTitle, systemImage: "books.vertical")
-                } description: {
-                    Text(emptyDescription)
-                } actions: {
+                Spacer()
+                VStack(spacing: 12) {
+                    ReadingEmpty(title: emptyTitle, icon: "books.vertical").frame(height: 120)
+                    Text(emptyDescription).foregroundStyle(palette.textSecondary)
                     HStack(spacing: 10) {
                         Button("添加书籍") {
                             showAddBook = true
@@ -37,15 +55,16 @@ struct BookListView: View {
                         .flatActionButton(height: 32)
                     }
                 }
+                Spacer()
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 18)], spacing: 20) {
+                    LazyVGrid(columns: [GridItem(list ? .flexible() : .adaptive(minimum: width + 28), spacing: 16)], spacing: list ? 8 : 24) {
                         ForEach(visibleBooks) { book in
                             Button {
                                 appVM.selectedBook = book
                                 appVM.selectedNote = nil
                             } label: {
-                                BookShelfCard(book: book, isSelected: appVM.selectedBook?.id == book.id)
+                                BookShelfCard(book: book, width: width, list: list)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -57,7 +76,7 @@ struct BookListView: View {
                             }
                         }
                     }
-                    .padding(24)
+                    .padding(.vertical, 24).readingColumn(width: .infinity)
                 }
             }
         }
@@ -79,14 +98,23 @@ struct BookListView: View {
     }
 
     private func toolbar(visibleCount: Int) -> some View {
-        HStack(spacing: 12) {
-            Text("书架")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(palette.textPrimary)
-            Text(bookStatsText(stats: appVM.libraryStats, visibleCount: visibleCount))
-                .monospacedDigit()
-                .foregroundStyle(palette.textSecondary)
-            Spacer()
+        ReadingHeader("书架", detail: bookStatsText(stats: appVM.libraryStats, visibleCount: visibleCount)) {
+            Button("排序与封面", systemImage: "slider.horizontal.3") { options = true }
+                .labelStyle(.iconOnly).buttonStyle(.plain).help("排序与封面大小")
+                .popover(isPresented: $options) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Picker("排序", selection: $order) {
+                            ForEach(["最近阅读", "笔记数量", "书名"], id: \.self) { Text($0) }
+                        }
+                        if !list {
+                            Slider(value: $width, in: 84...156, step: 4) { Text("封面大小") }
+                        }
+                    }.padding(16).frame(width: 240)
+                }
+            Picker("书架布局", selection: $list) {
+                Image(systemName: "square.grid.2x2").accessibilityLabel("网格").tag(false)
+                Image(systemName: "list.bullet").accessibilityLabel("列表").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 76)
             Button {
                 showAddBook = true
             } label: {
@@ -99,9 +127,7 @@ struct BookListView: View {
             .buttonStyle(.plain)
             .foregroundStyle(palette.accent)
             .help("添加书籍")
-        }
-        .padding(.horizontal, 24)
-        .frame(height: 60)
+        }.readingColumn(width: .infinity)
     }
 
     private var emptyTitle: String {
@@ -130,9 +156,9 @@ struct BookListView: View {
             Text("添加书籍")
                 .font(.system(size: 18, weight: .semibold))
             TextField("书名", text: $newBookTitle)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(9).appFieldSurface()
             TextField("作者（可选）", text: $newBookAuthor)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(9).appFieldSurface()
             HStack {
                 Button("取消") {
                     showAddBook = false
@@ -144,7 +170,10 @@ struct BookListView: View {
                 Button("添加") {
                     guard !newBookTitle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
                     let author = newBookAuthor.trimmingCharacters(in: .whitespaces)
-                    appVM.addBook(title: newBookTitle, author: author.isEmpty ? nil : author, context: modelContext)
+                    guard appVM.addBook(title: newBookTitle.trimmingCharacters(in: .whitespacesAndNewlines), author: author.isEmpty ? nil : author, context: modelContext) else {
+                        saveFailed = true
+                        return
+                    }
                     showAddBook = false
                     newBookTitle = ""
                     newBookAuthor = ""
@@ -156,43 +185,48 @@ struct BookListView: View {
         }
         .padding(24)
         .frame(width: 360)
+        .alert("书籍未保存，输入已保留", isPresented: $saveFailed) { Button("返回重试") {} }
     }
 }
 
 struct BookShelfCard: View {
     let book: Book
-    let isSelected: Bool
+    let width: CGFloat
+    let list: Bool
     @Environment(\.themePalette) private var palette
-    @State private var isHovering = false
+
 
     var body: some View {
-        let notes = book.activeNotes
-        let thoughtCount = notes.lazy.filter { $0.userNote?.isEmpty == false }.count
-        VStack(spacing: 5) {
-            BookCoverView(book: book, size: .custom(width: 108, height: 148))
-                .padding(.bottom, 8)
+
+        let layout = list ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 10))
+        let w = list ? 48.0 : width
+        layout {
+            BookCoverView(book: book, size: .custom(width: w, height: (w * 1.37).rounded()))
+            VStack(alignment: list ? .leading : .center, spacing: 4) {
             Text(book.title)
                 .font(.headline)
                 .foregroundStyle(palette.textPrimary)
-                .lineLimit(2, reservesSpace: true)
+                .lineLimit(2, reservesSpace: !list)
             Text(book.author ?? "未知作者")
                 .font(.callout)
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
+            if list {
+            let notes = book.activeNotes
+            let thoughtCount = notes.lazy.filter { $0.userNote?.isEmpty == false }.count
             Text(thoughtCount > 0 ? "\(notes.count) 笔记 · \(thoughtCount) 想法" : "\(notes.count) 条笔记")
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
+            }
+            }.frame(maxWidth: .infinity, alignment: list ? .leading : .center)
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(8)
-        .background(isSelected ? palette.selectionBackground : (isHovering ? palette.surfaceElevated : .clear),
-                    in: RoundedRectangle(cornerRadius: 8))
+        .multilineTextAlignment(list ? .leading : .center)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .help(book.title)
-        .onHover { isHovering = $0 }
+
     }
 }

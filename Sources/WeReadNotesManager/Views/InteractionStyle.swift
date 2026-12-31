@@ -19,8 +19,6 @@ extension View {
 }
 
 struct CommandBar: View {
-    @Binding var searchText: String
-    let isAutoSyncEnabled: Bool
     let isSyncing: Bool
     let syncState: SyncState
     let onImport: () -> Void
@@ -29,39 +27,26 @@ struct CommandBar: View {
     let onSearch: () -> Void
 
     @Environment(\.themePalette) private var palette
-    @FocusState private var focused: Bool
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(palette.textSecondary)
-                    TextField("搜索书名、作者、书摘", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .focused($focused)
-                        .onSubmit(onSearch)
-                        .onExitCommand { searchText = ""; focused = false }
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).help("清除搜索").accessibilityLabel("清除搜索")
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .appFieldSurface(cornerRadius: 7, isActive: focused)
-                Button(action: onImport) { Image(systemName: "square.and.arrow.down") }
-                    .flatActionButton().help("导入文件").accessibilityLabel("导入文件")
-                Button(action: onExport) { Image(systemName: "square.and.arrow.up") }
-                    .flatActionButton().help("导出书摘").accessibilityLabel("导出书摘")
-                Button(action: onSync) {
-                    Label(isSyncing ? "同步中" : "同步", systemImage: "arrow.triangle.2.circlepath")
-                        .frame(width: 67)
-                }
-                .flatActionButton(.accent)
-                .disabled(isSyncing)
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-                .help("同步微信读书")
+            HStack(spacing: 12) {
+                Text("今天，想重读些什么？")
+                    .font(WorkspaceLayout.page).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("搜索", systemImage: "magnifyingglass", action: onSearch)
+                    .help("搜索书摘")
+                Button("同步微信读书", systemImage: "arrow.triangle.2.circlepath", action: onSync)
+                    .disabled(isSyncing).keyboardShortcut("s", modifiers: [.command, .shift])
+                    .help("同步微信读书")
+                Menu {
+                    Button("导入文件", systemImage: "square.and.arrow.down", action: onImport)
+                    Button("导出书摘", systemImage: "square.and.arrow.up", action: onExport)
+                } label: {
+                    Label("导入与导出", systemImage: "ellipsis.circle")
+                }.fixedSize().menuStyle(.borderlessButton).menuIndicator(.hidden).help("导入与导出")
             }
+            .buttonStyle(.plain).labelStyle(.iconOnly).font(.system(size: 16))
+            .foregroundStyle(palette.textPrimary).frame(height: 36)
             if syncState.isSyncing {
                 HStack {
                     Text(syncState.progress?.detail ?? "正在同步微信读书").lineLimit(1)
@@ -72,8 +57,6 @@ struct CommandBar: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if let message = syncState.lastMessage {
-                Text(message).font(.callout).foregroundStyle(palette.textSecondary)
             }
         }
     }

@@ -10,6 +10,9 @@ struct TagsView: View {
     @State private var renameTarget: Tag?
     @State private var renameDraft: String = ""
     @State private var showAutoTag = false
+    @State private var selected: String?
+    @State private var deleting: Tag?
+    @Environment(\.themePalette) private var p
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,12 +21,22 @@ struct TagsView: View {
 
             HStack(spacing: 0) {
                 tagList
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 380)
+                    .frame(width: 210)
                 Divider()
                 tagDetail
                     .frame(maxWidth: .infinity)
             }
+        }.readingColumn()
+        .foregroundStyle(p.textPrimary)
+        .onChange(of: allTags.map(\.id), initial: true) {
+            if !allTags.contains(where: { $0.id == selected }) { selected = allTags.first?.id }
         }
+        .confirmationDialog("删除标签「" + (deleting?.name ?? "") + "」？", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible, presenting: deleting) { tag in
+            Button("删除标签", role: .destructive) { appVM.deleteTag(tag, context: modelContext) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("书摘会保留，标签关联将移除。") }
         .sheet(isPresented: $showAutoTag) {
             AutoTagView()
                 .frame(width: 600, height: 520)
@@ -31,19 +44,8 @@ struct TagsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("标签")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("为笔记打任意自定义标签，方便后续筛选和回顾。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            HStack(spacing: 8) {
-                TextField("新标签名", text: $newTagName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
+        ReadingHeader("标签", detail: "\(allTags.count) 个") {
+            ReadingField(title: "新标签名", text: $newTagName, search: false).frame(width: 160)
                     .onSubmit(createTag)
                 Button("新建") { createTag() }
                     .flatActionButton(.accent, height: 32)
@@ -56,86 +58,55 @@ struct TagsView: View {
                 }
                 .flatActionButton(.secondary, height: 32)
             }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     private var tagList: some View {
-        List {
-            if allTags.isEmpty {
-                ContentUnavailableView(
-                    "还没有标签",
-                    systemImage: "tag",
-                    description: Text("在上方输入名称创建第一个标签")
-                )
-                .listRowBackground(Color.clear)
-            } else {
-                ForEach(allTags) { tag in
-                    let color = colorFor(tag)
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(color)
-                            .frame(width: 10, height: 10)
-                        Text(tag.name)
-                            .font(.system(size: 13))
-                        Spacer()
-                        Text("\(tag.activeNotes.count)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        renameTarget = tag
-                        renameDraft = tag.name
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            appVM.deleteTag(tag, context: modelContext)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        Button {
-                            renameTarget = tag
-                            renameDraft = tag.name
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        .tint(.blue)
-                    }
+        List(selection: $selected) {
+            ForEach(allTags) { tag in
+                HStack(spacing: 10) {
+                    Circle().fill(colorFor(tag)).frame(width: 9, height: 9)
+                    Text(tag.name).lineLimit(1)
+                    Spacer()
+                    Text("\(tag.activeNotes.count)").monospacedDigit().foregroundStyle(p.textSecondary)
                 }
+                .padding(.vertical, 9).readingSelection(selected == tag.id).tag(tag.id)
+                .contextMenu { tagActions(tag) }
             }
         }
-        .listStyle(.sidebar)
+        .listStyle(.plain).scrollContentBackground(.hidden)
         .sheet(item: $renameTarget) { tag in
             renameSheet(for: tag)
         }
     }
 
-    private var tagDetail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if allTags.isEmpty {
-                    ContentUnavailableView(
-                        "选择左侧标签查看详情",
-                        systemImage: "tag",
-                        description: Text("标签会显示使用次数和最近的笔记")
-                    )
-                } else {
-                    ForEach(allTags) { tag in
-                        let color = colorFor(tag)
-                        TagDetailSection(tag: tag, color: color)
+    @ViewBuilder private func tagActions(_ tag: Tag) -> some View {
+        Button("重命名", systemImage: "pencil") { renameDraft = tag.name; renameTarget = tag }
+        Button("删除标签", systemImage: "trash", role: .destructive) { deleting = tag }
+    }
+
+    @ViewBuilder private var tagDetail: some View {
+        if let tag = allTags.first(where: { $0.id == selected }) ?? allTags.first {
+            ScrollView {
+                TagDetailSection(tag: tag, color: colorFor(tag))
+                    .overlay(alignment: .topTrailing) {
+                        Menu { tagActions(tag) } label: { Label("标签操作", systemImage: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).readingIcon("标签操作")
                     }
-                }
-            }
-            .padding(20)
-        }
+                    .padding(20)
+            }.id(tag.id)
+        } else { ReadingEmpty(title: "还没有标签", icon: "tag") }
     }
 
     private func createTag() {
         let normalized = Tag.normalize(name: newTagName)
         guard !normalized.isEmpty else { return }
-        if appVM.findOrCreateTag(name: normalized, context: modelContext) != nil {
+        if let tag = appVM.findOrCreateTag(name: normalized, context: modelContext) {
+            guard SafePersistence.save(modelContext, label: "createTag") else {
+                modelContext.rollback()
+                appVM.notice = WorkspaceNotice("标签未保存，请重试")
+                return
+            }
+            selected = tag.id
             newTagName = ""
         }
     }
@@ -145,16 +116,20 @@ struct TagsView: View {
             Text("重命名标签")
                 .font(.system(size: 16, weight: .semibold))
             TextField("新名称", text: $renameDraft)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(10).appFieldSurface()
             HStack {
                 Button("取消") { renameTarget = nil }
                 Spacer()
                 Button("保存") {
                     appVM.renameTag(tag, to: renameDraft, context: modelContext)
+                    selected = Tag.normalize(name: renameDraft)
                     renameTarget = nil
                 }
                 .flatActionButton(.accent, height: 32)
-                .disabled(Tag.normalize(name: renameDraft).isEmpty)
+                .disabled(Tag.normalize(name: renameDraft).isEmpty || allTags.contains { $0.id == Tag.normalize(name: renameDraft) })
+            }
+            if allTags.contains(where: { $0.id != tag.id && $0.id == Tag.normalize(name: renameDraft) }) {
+                Text("已有同名标签，请换个名称。").foregroundStyle(p.error)
             }
         }
         .padding(20)
@@ -179,31 +154,26 @@ private struct TagDetailSection: View {
 
     var body: some View {
         let notes = tag.activeNotes
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(color)
                     .frame(width: 12, height: 12)
-                Text(tag.name)
+                Text(tag.name).lineLimit(1)
                     .font(.system(size: 16, weight: .semibold))
                 Text("·")
                     .foregroundStyle(.tertiary)
                 Text("\(notes.count) 条笔记")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-            }
+            }.padding(.trailing, 44)
+            Divider()
 
-            ForEach(notes.prefix(8)) { note in
+            if notes.isEmpty { ReadingEmpty(title: "这个标签下暂无书摘", icon: "text.book.closed") }
+            ForEach(notes) { note in
                 NoteSummaryRow(note: note)
             }
-            if notes.count > 8 {
-                Text("还有 \(notes.count - 8) 条...")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
             }
-        }
-        .padding(14)
-        .glassPanel()
     }
 }
 
@@ -214,10 +184,6 @@ private struct NoteSummaryRow: View {
     var body: some View {
         Button {
             appVM.selectedNote = note
-            if let book = note.book {
-                appVM.selectedBook = book
-                appVM.selectedSidebarItem = .books
-            }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 if let bookTitle = note.book?.title {

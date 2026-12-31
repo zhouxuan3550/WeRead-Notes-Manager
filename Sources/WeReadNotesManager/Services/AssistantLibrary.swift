@@ -58,6 +58,7 @@ struct AssistantTurn: Codable, Identifiable {
     let question: String
     let answer: String
     let sources: [UUID]
+    var sourceVersions: [UUID: Data]? = nil
     let model: String
     let key: String
 

@@ -9,27 +9,87 @@ final class AppViewModel {
     var selectedSidebarItem: SidebarItem? = .dashboard {
         didSet {
             guard oldValue != selectedSidebarItem else { return }
-            if oldValue != .dashboard || selectedSidebarItem != .allNotes { searchText = "" }
-            if selectedSidebarItem != .allNotes { searchThoughtsOnly = false }
+            scoped = nil
+            if oldValue?.parent != selectedSidebarItem?.parent { assistant.visible = false }
+            study = nil
+            if selectedSidebarItem != .allNotes { addingTo = nil }
+            if selectedSidebarItem?.parent != .allNotes { searchText = "" }
+            if selectedSidebarItem?.parent != .allNotes { searchThoughtsOnly = false }
         }
     }
     let plan = DailyPlan.shared
+    var needsSearchIndex: Bool {
+        assistant.visible || [.writingAssistant, .writingCards, .askAI].contains(selectedSidebarItem)
+            || (selectedSidebarItem == .allNotes && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
     var focusMode = false
     let assistant = ReadingAssistant()
     var readingFocus: ReadingNote?
     var showAISettings = false
     var searchThoughtsOnly = false
     var selectedBook: Book?
+    private(set) var readingOrder = [UUID]()
+
+    func openNote(_ note: ReadingNote, in order: [ReadingNote]) {
+        readingOrder = order.map(\.id)
+        selectedNote = note
+    }
+
     var selectedNote: ReadingNote? {
         didSet {
-            guard let selectedNote else { return }
+            guard let selectedNote else { readingOrder = []; return }
             plan.visit(selectedNote)
-            if let book = selectedNote.book, selectedSidebarItem == .books {
+            if let book = selectedNote.book {
                 UserDefaults.standard.set(selectedNote.id.uuidString,forKey:"bookReaderPosition.\(book.id.uuidString)")
             }
         }
     }
     var searchText: String = ""
+    var study: StudyRoute?
+    var addingTo: UUID?
+    var incomingDraft: WritingDocument?
+    var scoped: QuestionScope?
+    var notice: WorkspaceNotice?
+
+    var reflectionDrafts: [UUID: String] = [:]
+
+    func beginAdding(to projectID: UUID) {
+        selectedNote = nil
+        selectedBook = nil
+        scoped = nil
+        study = nil
+        selectedSidebarItem = .allNotes
+        addingTo = projectID
+    }
+
+    func openStudy(_ route: StudyRoute) {
+        selectedBook = nil
+        selectedNote = nil
+        selectedSidebarItem = .projects
+        study = route
+    }
+
+    func ask(_ ids: [UUID], seed: String, judgment: String = "") {
+        assistant.visible = false
+        scoped = QuestionScope(ids: ids, seed: seed, judgment: judgment)
+    }
+
+    func openDraft(_ document: WritingDocument) {
+        selectedNote = nil
+        selectedBook = nil
+        scoped = nil
+        assistant.visible = false
+        selectedSidebarItem = .writingAssistant
+        incomingDraft = document
+    }
+
+    var picks = [UUID]()
+    func pick(_ id: UUID, selected: Bool) {
+        if !selected { picks.removeAll { $0 == id } }
+        else if !picks.contains(id) { picks.append(id) }
+    }
+
+    var lastBatchID: UUID?
     var books: [Book] = []
     var showImportPanel = false
     func noteChanged() { invalidateNotesCaches() }
@@ -145,7 +205,7 @@ final class AppViewModel {
                     base = Array(allNotes.shuffled().prefix(10))
                 case .books:
                     base = selectedBook?.activeNotes ?? allNotes
-                case .dashboard, .timeline, .readingReport, .syncHistory, .settings,
+                case .dashboard, .projects, .timeline, .readingReport, .syncHistory, .settings,
                      .tags, .topicClusters, .knowledgeGraph, .writingCards,
                      .askAI, .writingAssistant, .trash, .none:
                     base = []
@@ -194,7 +254,8 @@ final class AppViewModel {
         bookID: UUID?,
         chapter: String,
         onlyThoughts: Bool,
-        onlyFavorites: Bool
+        onlyFavorites: Bool,
+        tagID: String? = nil
     ) -> [ReadingNote] {
         let index = searchIndexCache.get(booksVersion) {
             Perf.measure("searchIndex") {
@@ -212,6 +273,7 @@ final class AppViewModel {
             if chapter != "全部", (note.chapter?.isEmpty == false ? note.chapter! : "未分章") != chapter { return nil }
             if onlyThoughts, note.userNote?.isEmpty != false { return nil }
             if onlyFavorites, !note.isFavorite { return nil }
+            if let tagID, !note.tags.contains(where: { $0.id == tagID }) { return nil }
             return note
         }
         .sorted { ($0.createdAt ?? $0.importedAt) > ($1.createdAt ?? $1.importedAt) }
@@ -228,8 +290,9 @@ final class AppViewModel {
 
     private func applyLowNoteBookFilter(_ books: [Book], isEnabled: Bool, minNotesPerBook: Int) -> [Book] {
         guard isEnabled, minNotesPerBook > 1 else { return books }
+        let exceptions = BookRule.exceptions
         return books.filter { book in
-            book.lastImportedAt == nil || book.notes.lazy.filter { !$0.isInTrash }.count >= minNotesPerBook
+            book.lastImportedAt == nil || book.notes.lazy.filter { !$0.isInTrash }.count >= minNotesPerBook || exceptions.contains(book.filterKey)
         }
     }
 
@@ -291,7 +354,7 @@ final class AppViewModel {
 
     func markReviewed(_ note: ReadingNote) {
         guard let context = note.modelContext else { return }
-        batchMarkReviewed([note], context: context)
+        if !batchMarkReviewed([note], context: context) { notice = WorkspaceNotice("进度未保存，请重试") }
     }
 
     /// 用 SRS 评级处理一条笔记（Feature 5）。
@@ -351,15 +414,9 @@ final class AppViewModel {
     }
 
     func deleteNote(_ note: ReadingNote, context: ModelContext) {
-        // 软删除：设标志位而不是真删，30 天后清理。
-        note.isDeleted = true
-        note.deletedAt = Date()
-        note.updatedAt = Date()
-        if SafePersistence.save(context, label: "deleteNote:soft") {
-            removeFromSearch([note.id])
+        if batchDeleteNotes([note], context: context) {
+            notice = WorkspaceNotice("已移到回收站", deleted: note.id)
         }
-        invalidateNotesCaches()
-        if selectedNote?.id == note.id { selectedNote = nil }
     }
 
     /// 真正从数据库删除（用于回收站"永久删除"按钮）。
@@ -369,18 +426,27 @@ final class AppViewModel {
             book.updatedAt = Date()
         }
         context.delete(note)
-        SafePersistence.save(context, label: "purgeNote")
+        guard SafePersistence.save(context, label: "purgeNote") else {
+            context.rollback()
+            notice = WorkspaceNotice("删除失败，请重试")
+            return
+        }
         invalidateNotesCaches()
         if selectedNote?.id == note.id { selectedNote = nil }
     }
 
     /// 恢复软删除的笔记。
     func restoreNote(_ note: ReadingNote, context: ModelContext) {
+        let previous = (note.isDeleted, note.deletedAt, note.updatedAt)
         note.isDeleted = false
         note.deletedAt = nil
         note.updatedAt = Date()
         if SafePersistence.save(context, label: "restoreNote") {
             Task { @MainActor in await SpotlightService.index(note: note) }
+        } else {
+            (note.isDeleted, note.deletedAt, note.updatedAt) = previous
+            notice = WorkspaceNotice("恢复失败，请重试")
+            return
         }
         booksVersion &+= 1
     }
@@ -422,17 +488,25 @@ final class AppViewModel {
 
     // MARK: - Batch Operations (Feature 4)
 
-    func batchDeleteNotes(_ notes: [ReadingNote], context: ModelContext) {
+    @discardableResult
+    func batchDeleteNotes(_ notes: [ReadingNote], context: ModelContext) -> Bool {
+        let previous = notes.map { ($0, $0.isDeleted, $0.deletedAt, $0.updatedAt) }
         for note in notes {
             note.isDeleted = true
             note.deletedAt = Date()
             note.updatedAt = Date()
         }
-        if SafePersistence.save(context, label: "batchDelete") {
-            removeFromSearch(notes.map(\.id))
+        guard SafePersistence.save(context, label: "batchDelete") else {
+            for (note, deleted, date, update) in previous {
+                (note.isDeleted, note.deletedAt, note.updatedAt) = (deleted, date, update)
+            }
+            notice = WorkspaceNotice("未能移到回收站，请重试")
+            return false
         }
+        removeFromSearch(notes.map(\.id))
         if selectedNote?.isInTrash == true { selectedNote = nil }
         invalidateNotesCaches()
+        return true
     }
 
     private func removeFromSearch(_ ids: [UUID]) {
@@ -573,14 +647,21 @@ final class AppViewModel {
         SafePersistence.save(context, label: "renameTag")
     }
 
-    func addBook(title: String, author: String?, context: ModelContext) {
+    @discardableResult
+    func addBook(title: String, author: String?, context: ModelContext) -> Bool {
         let book = Book(title: title, author: author)
         context.insert(book)
-        SafePersistence.save(context, label: "addBook")
+        guard SafePersistence.save(context, label: "addBook") else {
+            context.delete(book)
+            return false
+        }
         booksVersion &+= 1
+        return true
     }
 
-    func addNote(to book: Book, highlight: String, userNote: String?, chapter: String?, location: String?, context: ModelContext) {
+    @discardableResult
+    func addNote(to book: Book, highlight: String, userNote: String?, chapter: String?, location: String?, context: ModelContext) -> Bool {
+        let previous = book.updatedAt
         let note = ReadingNote(
             book: book,
             chapter: chapter,
@@ -589,10 +670,74 @@ final class AppViewModel {
             location: location,
             sourceHash: UUID().uuidString
         )
-        book.notes.append(note)
+        context.insert(note)
+        if !book.notes.contains(where: { $0.id == note.id }) { book.notes.append(note) }
         book.updatedAt = Date()
-        SafePersistence.save(context, label: "addNote")
+        guard SafePersistence.save(context, label: "addNote") else {
+            book.notes.removeAll { $0.id == note.id }
+            context.delete(note)
+            book.updatedAt = previous
+            return false
+        }
         invalidateNotesCaches()
+        return true
+    }
+
+    private func canRecommend(_ note: ReadingNote) -> Bool {
+        note.source != "ai-writing-draft" && !note.isInTrash && !note.isDemo && !plan.state.hidden.contains(note.id)
+            && !plan.state.mastered.contains(note.id)
+            && (!note.highlight.isEmpty || note.userNote?.isEmpty == false)
+    }
+
+    func todayExcerpt(_ selection: UUID?, on date: Date) -> ReadingNote? {
+        if let selection, let note = activeNoteMap[selection], canRecommend(note) { return note }
+        let notes = allNotes
+        guard !notes.isEmpty else { return nil }
+        let start = (Calendar.current.ordinality(of: .day, in: .era, for: date) ?? 0) % notes.count
+        return notes[start...].first(where: canRecommend) ?? notes[..<start].first(where: canRecommend)
+    }
+
+    func randomExcerpt(excluding id: UUID) -> ReadingNote? {
+        allNotes.filter { $0.id != id && canRecommend($0) }.randomElement()
+    }
+
+    private struct MemoryKey: Hashable {
+        let version: Int
+        let day: Date
+        let hidden: Set<UUID>
+        let mastered: Set<UUID>
+    }
+
+    @ObservationIgnored private let memoryCache = SmartCache<MemoryKey, [(note: ReadingNote, anniversary: Bool)]>()
+
+    func pastExcerpt(on day: Date, excluding id: UUID?) -> (note: ReadingNote, anniversary: Bool)? {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: day)
+        let key = MemoryKey(version: booksVersion, day: start, hidden: plan.state.hidden, mastered: plan.state.mastered)
+        // 今日书摘可能与回顾重复。保留两个候选，换一条时不再遍历全库。
+        let candidates = memoryCache.get(key) {
+            let today = calendar.dateComponents([.month, .day], from: day)
+            var matches: [(ReadingNote, Bool)] = []
+            var first: ReadingNote?
+            var second: ReadingNote?
+            var earliest = Date.distantFuture
+            var next = Date.distantFuture
+            for note in allNotes where canRecommend(note) {
+                let date = note.createdAt ?? note.importedAt
+                guard date < start else { continue }
+                if calendar.dateComponents([.month, .day], from: date) == today {
+                    matches.append((note, true))
+                    if matches.count == 2 { break }
+                } else if date < earliest {
+                    (second, next) = (first, earliest)
+                    (first, earliest) = (note, date)
+                } else if date < next {
+                    (second, next) = (note, date)
+                }
+            }
+            return matches + [first, second].compactMap { $0 }.map { ($0, false) }
+        }
+        return candidates.first { $0.note.id != id }
     }
 
     func randomNote() -> ReadingNote? {

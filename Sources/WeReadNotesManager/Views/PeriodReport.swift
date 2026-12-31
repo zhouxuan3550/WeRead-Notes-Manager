@@ -47,6 +47,8 @@ struct PeriodStats {
 
 struct PeriodReport: View {
     @Environment(AppViewModel.self) var vm
+    @Environment(\.themePalette) private var p
+    @State private var showExport = false
     @State private var date = Date.now
     @State private var year = false
     @State private var topics = [String]()
@@ -56,29 +58,55 @@ struct PeriodReport: View {
 
     var body: some View {
         let stats = PeriodStats(notes:vm.allNotes,date:date,year:year)
-        VStack(alignment:.leading,spacing:14) {
-            HStack {
-                Picker("周期",selection:$year) {
-                    Text("月报").tag(false); Text("年报").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width:130)
-                Button("上一期",systemImage:"chevron.left") { move(-1) }.labelStyle(.iconOnly)
-                Text(stats.label).monospacedDigit()
-                Button("下一期",systemImage:"chevron.right") { move(1) }.labelStyle(.iconOnly)
-                    .disabled(Calendar.current.isDate(date,equalTo:.now,toGranularity:year ? .year : .month))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                ReadingTabs(options: [false, true], selection: $year) { $0 ? "年报" : "月报" }
                 Spacer()
-                Button("导出长图",systemImage:"square.and.arrow.up") { export(stats) }.disabled(stats.entries.isEmpty)
-            }
-            Text("\(stats.books) 本书   ·   \(stats.entries.count) 条摘录   ·   已收藏 \(stats.favorites)   ·   已复习 \(stats.reviewed)")
-                .font(.headline)
-            Self.chart(stats)
-            Text((year ? "按月" : "按日") + "统计摘录 · 上期 \(stats.previous) 条").foregroundStyle(.secondary)
-            if !topics.isEmpty { Text("本期主题  " + topics.joined(separator:"  ")).lineLimit(2) }
+                Button("上一期", systemImage: "chevron.left") { move(-1) }.readingIcon("上一期")
+                Text(stats.label).monospacedDigit().fixedSize()
+                Button("下一期", systemImage: "chevron.right") { move(1) }.readingIcon("下一期")
+                    .disabled(Calendar.current.isDate(date, equalTo: .now, toGranularity: year ? .year : .month))
+                Spacer()
+                Button("导出长图", systemImage: "square.and.arrow.up") { showExport = true }
+                    .disabled(stats.entries.isEmpty)
+                    .popover(isPresented: $showExport) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("导出 " + stats.label + " 报告").font(.headline)
+                            Toggle("附上最近 3 条原文和书名", isOn: $original)
+                            Toggle("附上最近 3 条批注", isOn: $thoughts)
+                            Button("导出 PNG") { showExport = false; export(stats) }.flatActionButton(.accent)
+                        }.padding(20).background(p.surface)
+                    }
+            }.buttonStyle(.plain).foregroundStyle(p.textSecondary)
+            Divider()
+            HStack(spacing: 0) {
+                metric("书籍", stats.books)
+                metric("摘录", stats.entries.count)
+                metric("收藏", stats.favorites)
+                metric("复习过", stats.reviewed)
+            }.padding(.vertical, 24)
             HStack {
-                Text("长图附加内容").foregroundStyle(.secondary)
-                Toggle("最近 3 条原文和书名",isOn:$original)
-                Toggle("最近 3 条批注",isOn:$thoughts)
-            }.toggleStyle(.checkbox)
-        }.padding(.vertical,12)
+                Text(year ? "每月摘录" : "每日摘录").font(.headline)
+                Spacer()
+                Text("上期 \(stats.previous) 条").font(.callout).foregroundStyle(p.textSecondary)
+            }
+            if stats.entries.isEmpty {
+                Text("本期没有摘录").foregroundStyle(p.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+            } else {
+                Self.chart(stats, color: p.accent).padding(.top, 12)
+                HStack(spacing: 5) {
+                    ForEach(stats.bars.indices, id: \.self) { i in
+                        let tick = year || i == 0 || (i + 1).isMultiple(of: 5)
+                        Text(tick ? "\(i + 1)" : "").font(.system(size: 10)).fixedSize().frame(maxWidth: .infinity)
+                    }
+                }.foregroundStyle(p.textSecondary).padding(.top, 6)
+                if !topics.isEmpty {
+                    Text("本期主题   " + topics.joined(separator: "  ·  ")).lineLimit(2)
+                        .foregroundStyle(p.textSecondary).padding(.top, 18)
+                }
+            }
+        }.padding(.bottom, 24)
         .task(id:stats.label + String(vm.booksVersion)) {
             original = false; thoughts = false; topics = []
             let result = await KnowledgeIndex.shared.digest(stats.entries.compactMap(BookPassage.init))
@@ -87,14 +115,22 @@ struct PeriodReport: View {
         .alert("导出失败，请检查写入权限和磁盘空间",isPresented:$failed) { Button("好") {} }
     }
 
-    private func move(_ delta:Int) {
-        date = Calendar.current.date(byAdding:year ? .year : .month,value:delta,to:date) ?? date
+    private func metric(_ name: String, _ count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(count.formatted()).font(.system(size: 28, weight: .semibold, design: .rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+            Text(name).font(.callout).foregroundStyle(p.textSecondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
-    static func chart(_ stats:PeriodStats) -> some View {
+
+    private func move(_ delta:Int) {
+        date = min(.now, Calendar.current.date(byAdding: year ? .year : .month, value: delta, to: date) ?? date)
+    }
+    static func chart(_ stats:PeriodStats, color: Color = Color(red:0.22,green:0.60,blue:0.83)) -> some View {
         let maxCount = max(1,stats.bars.max() ?? 0)
         return HStack(alignment:.bottom,spacing:5) {
             ForEach(stats.bars.indices,id:\.self) { i in
-                RoundedRectangle(cornerRadius:3).fill(Color(red:0.22,green:0.60,blue:0.83))
+                RoundedRectangle(cornerRadius:3).fill(color)
                     .opacity(stats.bars[i] == 0 ? 0.22 : 1)
                     .frame(height:max(2,90 * CGFloat(stats.bars[i]) / CGFloat(maxCount)))
                     .help("第 \(i+1) \(stats.bars.count == 12 ? "月" : "日") · \(stats.bars[i]) 条")

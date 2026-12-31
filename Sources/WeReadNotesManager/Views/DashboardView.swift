@@ -3,8 +3,6 @@ import SwiftUI
 struct DashboardView: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.themePalette) private var palette
-    @Binding var searchText: String
-    let isAutoSyncEnabled: Bool
     let isSyncing: Bool
     let syncState: SyncState
     let onImport: () -> Void
@@ -12,186 +10,158 @@ struct DashboardView: View {
     let onSync: () -> Void
     let onSearch: () -> Void
 
-    @State private var selection = 0
+    @State private var selection: UUID?
+    @State private var reflecting = false
+    @State private var today = Date.now
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CommandBar(searchText: $searchText, isAutoSyncEnabled: isAutoSyncEnabled,
-                       isSyncing: isSyncing, syncState: syncState, onImport: onImport,
-                       onExport: onExport, onSync: onSync, onSearch: onSearch)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 16)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    today
-                    if !appVM.allNotes.isEmpty { DailyInsightStrip() }
-                    recentShelf
-                    library
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                CommandBar(isSyncing: isSyncing, syncState: syncState, onImport: onImport,
+                           onExport: onExport, onSync: onSync, onSearch: onSearch)
+                if let id = appVM.lastBatchID, !isSyncing {
+                    BatchButton(id: id).padding(.top, 8)
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 24)
-                .frame(maxWidth: 1180, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                if let note = appVM.todayExcerpt(selection, on: today) {
+                    excerpt(note).padding(.vertical, 32)
+                } else {
+                    VStack(spacing: 16) {
+                        ReadingEmpty(title: appVM.allNotes.isEmpty ? "从第一条书摘开始" : "今天的书摘已读完", icon: "book")
+                            .frame(height: 122)
+                        if appVM.allNotes.isEmpty {
+                            HStack(spacing: 16) {
+                                Button("同步微信读书", action: onSync).flatActionButton(.accent).disabled(isSyncing)
+                                Button("导入文件", action: onImport).flatActionButton()
+                            }
+                        } else {
+                            Button("查看复习计划") { appVM.selectedSidebarItem = .todayReview }.buttonStyle(.link)
+                        }
+                    }.frame(maxWidth: .infinity).padding(.vertical, 32)
+                }
+                if !appVM.books.isEmpty {
+                    Divider()
+                    recentShelf.padding(.vertical, 24)
+                }
+                if !appVM.allNotes.isEmpty {
+                    Divider()
+                    memory.padding(.top, 20)
+                }
             }
+            .frame(maxWidth: 920, alignment: .leading)
+            .padding(.horizontal, 36).padding(.vertical, 24)
+            .frame(maxWidth: .infinity)
         }
         .foregroundStyle(palette.textPrimary)
-        .onChange(of: appVM.booksVersion, initial: true) { _, _ in appVM.plan.prepare(appVM.dueNotes) }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in appVM.plan.prepare(appVM.dueNotes) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if !reflecting { today = .now; selection = nil }
+        }
     }
 
-    private var today: some View {
-        let plan = appVM.plan
-        let excluded = plan.state.hidden.union(plan.state.mastered)
-        let notes = appVM.reviewRecommendedNotes().filter { !excluded.contains($0.id) }
-        let count = plan.remaining(appVM.dueNotes).count
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("今日阅读").font(.system(size: 22, weight: .semibold))
-                Text(Date.now, format: .dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN")))
-                    .font(.callout).foregroundStyle(palette.textSecondary)
+    private func excerpt(_ note: ReadingNote) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("今日书摘", systemImage: "quote.opening")
+                    .font(.bodyStrong).foregroundStyle(palette.brandBrown)
                 Spacer()
-                if notes.count > 1 {
-                    Button {
-                        selection = (selection + 1) % notes.count
-                    } label: {
-                        Label("换一条", systemImage: "shuffle")
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.textSecondary)
-                }
+                Text(today, format: .dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN")))
+                    .font(.caption).foregroundStyle(palette.textSecondary)
             }
-            if !notes.isEmpty {
-                let note = notes[(selection + Calendar.current.ordinality(of: .day, in: .era, for: .now)!) % notes.count]
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Button { appVM.selectedNote = note } label: {
-                            Text(note.highlight)
-                                .font(.system(size: 19, weight: .medium, design: .serif))
-                                .lineSpacing(7).lineLimit(4)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("阅读全文")
-                        if let thought = note.userNote, !thought.isEmpty {
-                            Text("当时的我 · " + thought).font(.body).lineLimit(2).lineSpacing(4)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        ReflectionEditor(note: note).id(note.id)
-                        HStack(spacing: 10) {
-                            if let book = note.book {
-                                Button {
-                                    appVM.selectedSidebarItem = .books
-                                    appVM.selectedBook = book
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        BookCoverView(book: book, size: .custom(width: 26, height: 36))
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(book.title).font(.headline).lineLimit(1)
-                                            if let author = book.author {
-                                                Text(author).font(.caption).foregroundStyle(palette.textSecondary).lineLimit(1)
-                                            }
-                                        }
-                                    }
-                                }.buttonStyle(.plain)
-                            }
-                            Spacer(minLength: 4)
-                            Button { appVM.toggleFavorite(note) } label: {
-                                Image(systemName: note.isFavorite ? "star.fill" : "star")
-                                    .foregroundStyle(note.isFavorite ? palette.warning : palette.textSecondary)
-                                    .frame(width: 28, height: 30)
-                            }.buttonStyle(.plain).help(note.isFavorite ? "取消收藏" : "收藏")
-                                .accessibilityLabel(note.isFavorite ? "取消收藏" : "收藏")
-                        }
-                    }.padding(.vertical, 4)
-                    Divider()
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("本轮剩余").font(.callout).foregroundStyle(palette.textSecondary)
-                        Text(count.formatted()).font(.system(size: 30, weight: .semibold, design: .rounded))
-                        Button { appVM.selectedSidebarItem = .todayReview } label: {
-                            Label(count == 0 ? "复习记录" : "开始复习", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }.flatActionButton(.accent)
-                    }
-                    .frame(width: 128, alignment: .leading)
+            Button { appVM.selectedNote = note } label: {
+                Text(note.highlight.isEmpty ? (note.userNote ?? "") : note.highlight)
+                    .font(.system(size: 25, weight: .medium, design: .serif))
+                    .lineSpacing(10).lineLimit(5).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).help("阅读全文").id(note.id).transition(.opacity)
+            if let book = note.book {
+                Button {
+                    appVM.selectedSidebarItem = .books
+                    appVM.selectedBook = book
+                } label: {
+                    Text("《\(book.title)》  \(book.author ?? "")")
+                        .lineLimit(1).foregroundStyle(palette.textSecondary)
+                }.buttonStyle(.plain)
+            }
+            HStack(spacing: 20) {
+                Button { appVM.toggleFavorite(note) } label: {
+                    Label(note.isFavorite ? "已收藏" : "收藏", systemImage: note.isFavorite ? "star.fill" : "star")
+                        .foregroundStyle(note.isFavorite ? palette.accent : palette.textSecondary)
+                        .modifier(FavoriteFeedback(active: note.isFavorite))
                 }
-                .padding(22)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 2).fill(palette.accent).frame(width: 3).padding(.vertical, 23)
+                Button(reflecting ? "收起想法" : "写想法", systemImage: "pencil.line") {
+                    reflecting.toggle()
                 }
-            } else if !appVM.allNotes.isEmpty {
-                Button("查看复习计划") { appVM.selectedSidebarItem = .todayReview }
-            } else {
-                Button("导入第一条书摘", action: onImport).flatActionButton(.accent)
+                Button("问 AI", systemImage: "sparkles") { appVM.assistant.start(notes: [note]) }
+                Spacer()
+                Button("换一条", systemImage: "shuffle") {
+                    let next = appVM.randomExcerpt(excluding: note.id)
+                    withAnimation(reduce ? nil : .easeOut(duration: 0.18)) { selection = next?.id ?? note.id }
+                }.disabled(reflecting || appVM.allNotes.count < 2)
+            }
+            .buttonStyle(.plain).font(.body).foregroundStyle(palette.textSecondary).frame(height: 32)
+            if reflecting {
+                if let thought = note.userNote, !thought.isEmpty {
+                    Text(thought).lineLimit(4).foregroundStyle(palette.textSecondary)
+                }
+                ReflectionEditor(note: note, compact: true) { reflecting = false }.id(note.id)
             }
         }
+        .onAppear { selection = note.id }
     }
 
     private var recentShelf: some View {
         let recent = appVM.plan.recent.compactMap { appVM.activeNoteMap[$0] }
         var seen = Set<UUID>()
         let visited = recent.compactMap(\.book).filter { seen.insert($0.id).inserted }
-        let books = visited.isEmpty ? appVM.books.sorted { ($0.lastImportedAt ?? $0.updatedAt) > ($1.lastImportedAt ?? $1.updatedAt) } : visited
-        return VStack(alignment: .leading, spacing: 14) {
+        let books = visited + appVM.books.filter { !seen.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(visited.isEmpty ? "最近导入" : "最近阅读").font(.system(size: 17, weight: .semibold))
+                Text(visited.isEmpty ? "最近的书" : "继续阅读").font(WorkspaceLayout.section)
                 Spacer()
-                Button { appVM.selectedSidebarItem = .books } label: {
-                    HStack(spacing: 4) {
-                        Text("全部书籍")
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
-                }.buttonStyle(.plain).foregroundStyle(palette.accent)
+                Button("全部书籍", systemImage: "chevron.right") { appVM.selectedSidebarItem = .books }
+                    .labelStyle(.titleAndIcon).buttonStyle(.plain).foregroundStyle(palette.textSecondary)
             }
-            ScrollView(.horizontal, showsIndicators: true) {
-                LazyHStack(alignment: .top, spacing: 20) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 24) {
                     ForEach(books.prefix(14)) { book in
                         Button {
+                            appVM.selectedSidebarItem = .books
                             appVM.selectedBook = book
                             appVM.selectedNote = recent.first { $0.book?.id == book.id }
-                            appVM.selectedSidebarItem = .books
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                BookCoverView(book: book, size: .custom(width: 92, height: 126))
-                                Text(book.title).font(.system(size: 12, weight: .medium))
-                                    .lineLimit(1).frame(width: 92, alignment: .leading)
+                                BookCoverView(book: book, size: .custom(width: 100, height: 137))
+                                Text(book.title).font(.caption).lineLimit(1).frame(width: 100, alignment: .leading)
                             }
-                        }
-                        .buttonStyle(.plain)
-                        .help(book.title)
+                        }.buttonStyle(.plain).help(book.title)
                     }
-                }.padding(.bottom, 10)
+                }.padding(.bottom, 4)
             }
         }
     }
 
-    private var library: some View {
-        let stats = appVM.libraryStats
-        return HStack(spacing: 16) {
-            metric("书籍", stats.bookCount, .books)
-            Divider()
-            metric("笔记", stats.noteCount, .allNotes)
-            Divider()
-            metric("想法", stats.thoughtCount, .allNotes, thoughtsOnly: true)
-            Divider()
-            metric("未复习", stats.unreviewedCount, .unreviewed)
+    private var memory: some View {
+        let past = appVM.pastExcerpt(on: today, excluding: selection)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(past?.anniversary == true ? "那年今日" : "时光回顾").font(WorkspaceLayout.section)
+                Spacer()
+                Button("查看回顾", systemImage: "clock.arrow.circlepath") { appVM.selectedSidebarItem = .timeline }
+                    .buttonStyle(.plain).foregroundStyle(palette.textSecondary)
+            }
+            if let past {
+                Button { appVM.selectedNote = past.note } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(past.note.highlight.isEmpty ? (past.note.userNote ?? "") : past.note.highlight)
+                            .font(.system(size: 17, design: .serif)).lineSpacing(6).lineLimit(3)
+                        Text((past.note.createdAt ?? past.note.importedAt).formatted(date: .numeric, time: .omitted)
+                             + "   " + (past.note.book?.title ?? ""))
+                            .font(.caption).foregroundStyle(palette.textSecondary)
+                    }.multilineTextAlignment(.leading)
+                }.buttonStyle(.plain)
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 18)
-        .overlay(alignment: .top) { Divider() }
-    }
-
-    private func metric(_ title: String, _ number: Int, _ item: SidebarItem, thoughtsOnly: Bool = false) -> some View {
-        Button {
-            appVM.searchText = ""
-            appVM.searchThoughtsOnly = thoughtsOnly
-            appVM.selectedSidebarItem = item
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.callout).foregroundStyle(palette.textSecondary)
-                Text(number.formatted()).font(.system(size: 21, weight: .semibold)).monospacedDigit()
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain)
     }
 }
 

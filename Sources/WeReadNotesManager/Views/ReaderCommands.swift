@@ -12,11 +12,15 @@ struct ReaderCommands: View {
         let run: () -> Void
     }
     private var choices: [Choice] {
-        var result = SidebarItem.allCases.filter { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) }.map { item in
+        let options = query.isEmpty ? SidebarItem.primary : SidebarItem.allCases.filter {
+            $0 != .askAI && $0.label.localizedCaseInsensitiveContains(query)
+        }
+        var result = options.map { item in
             Choice(icon:item.systemImage,label:item.label) {
                 vm.selectedBook = nil
                 vm.selectedNote = nil
-                vm.selectedSidebarItem = item
+                vm.study = nil
+                if item == .projects { vm.openStudy(.library) } else { vm.selectedSidebarItem = item }
             }
         }
         if !query.isEmpty {

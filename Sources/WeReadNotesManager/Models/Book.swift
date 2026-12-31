@@ -6,6 +6,7 @@ final class Book {
     var id: UUID
     var title: String
     var author: String?
+    var remoteID: String?
     var coverPath: String?
     var coverURL: String?
     var createdAt: Date

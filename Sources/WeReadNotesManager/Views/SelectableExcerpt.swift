@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import SwiftData
 
 struct SelectableExcerpt: NSViewRepresentable {
     @Environment(AppViewModel.self) private var vm
@@ -11,7 +12,23 @@ struct SelectableExcerpt: NSViewRepresentable {
     var paragraph: CGFloat = 4
     var serif = true
 
+    var onSelection: ((String) -> Void)?
+
     final class ExcerptView: NSTextView {
+        var report: ((String) -> Void)?
+        override func mouseDown(with event: NSEvent) {
+            super.mouseDown(with: event)
+            reportSelection()
+        }
+        override func keyUp(with event: NSEvent) {
+            super.keyUp(with: event)
+            reportSelection()
+        }
+        func reportSelection() {
+            let range = selectedRange()
+            guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { report?(""); return }
+            report?((string as NSString).substring(with: range))
+        }
         var collect: ((String) -> Void)?
         @objc func saveSelection() {
             let range = selectedRange()
@@ -62,11 +79,12 @@ struct SelectableExcerpt: NSViewRepresentable {
             .foregroundColor: NSColor(palette.textPrimary), .paragraphStyle: style
         ])
         if view.attributedString() != text { view.textStorage?.setAttributedString(text) }
+        view.report = onSelection
         view.collect = { [db,note] selected in
             let card = WritingCard(noteID:note.id, bookTitle:note.book?.title, highlight:selected,coreIdea:selected,
                                    scenarios:["选摘"],quote:selected,extensions:[],counter:"",example:"")
             db.insert(card)
-            do { try db.save() } catch {
+            do { try db.save(); vm.notice = WorkspaceNotice("已存为写作素材") } catch {
                 db.delete(card)
                 NSAlert(error:error).runModal()
             }

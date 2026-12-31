@@ -18,6 +18,7 @@ struct ImportedBook {
     let title: String
     let author: String?
     let coverURL: String?
+    var remoteID: String? = nil
 }
 
 struct ImportedNote {

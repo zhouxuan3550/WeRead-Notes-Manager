@@ -4,45 +4,30 @@ import AppKit
 
 /// 写作素材卡库：浏览、复制、导出所有生成的素材卡。
 struct WritingCardsView: View {
-    @Environment(AppViewModel.self) private var appVM
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.themePalette) private var palette
+    let insert: (WritingCard) -> Void
     @Query(sort: \WritingCard.createdAt, order: .reverse) private var cards: [WritingCard]
 
     @State private var selectedCard: WritingCard?
     @State private var searchText = ""
+    @State private var exportError: String?
+    @Environment(\.themePalette) private var p
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-
             HStack(spacing: 0) {
-                cardList
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+                VStack(spacing: 0) {
+                    if !cards.isEmpty {
+                        ReadingField(title: "搜索素材、书名", text: $searchText).padding(12)
+                    }
+                    cardList
+                }.frame(minWidth: 240, idealWidth: 280, maxWidth: 320)
                 Divider()
                 cardDetail
                     .frame(maxWidth: .infinity)
             }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("写作素材卡")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("从书摘扩展出的可引用写作素材")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text("\(filteredCards.count) 张")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        }.alert("导出失败", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("好") {}
+        } message: { Text(exportError ?? "") }
     }
 
     private var filteredCards: [WritingCard] {
@@ -58,9 +43,9 @@ struct WritingCardsView: View {
         List(selection: $selectedCard) {
             if filteredCards.isEmpty {
                 ContentUnavailableView(
-                    "还没有素材卡",
+                    searchText.isEmpty ? "还没有素材卡" : "没有匹配的素材",
                     systemImage: "rectangle.stack",
-                    description: Text("在笔记详情页点击“生成素材卡”创建")
+                    description: nil
                 )
                 .listRowBackground(Color.clear)
             } else {
@@ -71,28 +56,31 @@ struct WritingCardsView: View {
                             .lineLimit(2)
                         HStack(spacing: 6) {
                             Text(card.bookTitle ?? "未知书籍")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .font(.callout)
+                                .foregroundStyle(p.textSecondary)
                                 .lineLimit(1)
                             Text("·")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                            Text(card.createdAt.shortString)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
+                                .font(.callout)
+                                .foregroundStyle(p.textSecondary)
+                            Text(card.createdAt.shortString).fixedSize()
+                                .font(.callout)
+                                .foregroundStyle(p.textSecondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 10).readingSelection(selectedCard == card)
                     .tag(card)
                 }
             }
         }
-        .listStyle(.sidebar)
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .onChange(of: filteredCards.map(\.id), initial: true) {
+            if selectedCard.map({ filteredCards.contains($0) }) != true { selectedCard = filteredCards.first }
+        }
     }
 
     private var cardDetail: some View {
         ScrollView {
-            if let card = selectedCard ?? cards.first {
+            if let card = selectedCard.flatMap({ filteredCards.contains($0) ? $0 : nil }) ?? filteredCards.first {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -101,62 +89,48 @@ struct WritingCardsView: View {
                             if let bookTitle = card.bookTitle {
                                 Text("《\(bookTitle)》")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(p.textSecondary)
                             }
                         }
+                    }
+                    HStack(spacing: 16) {
+                        Button("插入文稿", systemImage: "text.insert") { insert(card) }.buttonStyle(.link)
                         Spacer()
                         Button {
                             copyCard(card)
                         } label: {
                             Label("复制", systemImage: "doc.on.doc")
                         }
-                        .flatActionButton(.secondary, height: 32)
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("复制素材")
 
                         Button {
                             exportMarkdown(card)
                         } label: {
                             Label("导出", systemImage: "square.and.arrow.up")
                         }
-                        .flatActionButton(.accent, height: 32)
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("导出素材")
                     }
 
                     cardSection("原文书摘", card.highlight)
                     cardSection("适用场景", card.scenarios.map { "· \($0)" }.joined(separator: "\n"))
-                    cardSection("引用金句", card.quote)
+                    if card.quote != card.highlight { cardSection("引用金句", card.quote) }
                     cardSection("延伸论点", card.extensions.map { "· \($0)" }.joined(separator: "\n"))
                     cardSection("反方视角", card.counter)
                     cardSection("案例提示", card.example)
                 }
                 .padding(24)
-            } else {
-                ContentUnavailableView(
-                    "选择素材卡查看详情",
-                    systemImage: "rectangle.stack",
-                    description: Text("素材卡把单条书摘扩展成可引用到文章中的完整素材")
-                )
-                .frame(maxWidth: .infinity, minHeight: 400)
+
             }
         }
     }
 
-    private func cardSection(_ title: String, _ content: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(content)
-                .font(.system(size: 14))
-                .lineSpacing(4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(palette.surfaceElevated)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(palette.borderSubtle, lineWidth: 0.5)
-                )
+    @ViewBuilder private func cardSection(_ title: String, _ content: String) -> some View {
+        if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.textSecondary)
+                Text(content).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -170,7 +144,8 @@ struct WritingCardsView: View {
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = "writing-card-\(card.id.uuidString.prefix(8)).md"
         if panel.runModal() == .OK, let url = panel.url {
-            try? renderMarkdown(card).write(to: url, atomically: true, encoding: .utf8)
+            do { try renderMarkdown(card).write(to: url, atomically: true, encoding: .utf8) }
+            catch { exportError = error.localizedDescription }
         }
     }
 

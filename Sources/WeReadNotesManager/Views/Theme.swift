@@ -56,6 +56,9 @@ enum AppThemeID: String, CaseIterable, Identifiable, Codable {
 
 struct ThemePalette: Equatable {
     static let brandBlue = Color(red: 0.29, green: 0.62, blue: 0.85) // #4A9FD8
+    var brandBrown: Color {
+        self == .paper ? Color(red: 0.48, green: 0.32, blue: 0.19) : Color(red: 0.83, green: 0.66, blue: 0.51)
+    }
     var actionFill: Color { Color(red: 0.105, green: 0.403, blue: 0.636) }
     /// 主背景（最底层）
     let background: Color
@@ -288,25 +291,9 @@ struct ThemeSwitcher: View {
     @Bindable var store: ThemeStore
 
     var body: some View {
-        @Environment(\.themePalette) var palette
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("主题")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-
-            }
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                ForEach(AppThemeID.allCases) { theme in
-                    ThemeSwatch(
-                        theme: theme,
-                        isSelected: store.current == theme,
-                        action: { store.current = theme },
-                        onHover: { _ in }
-                    )
-                }
+        HStack(spacing: 12) {
+            ForEach(AppThemeID.allCases) { theme in
+                ThemeSwatch(theme: theme, isSelected: store.current == theme) { store.current = theme }
             }
         }
     }
@@ -415,7 +402,6 @@ private struct ThemeSwatch: View {
     let theme: AppThemeID
     let isSelected: Bool
     let action: () -> Void
-    let onHover: (Bool) -> Void
 
     private var swatchPalette: ThemePalette {
         switch theme {
@@ -428,54 +414,26 @@ private struct ThemeSwatch: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    ForEach(Array(swatchPalette.meshColors.enumerated()), id: \.offset) { _, color in
-                        Circle()
-                            .fill(color)
-                            .frame(width: 10, height: 10)
-                    }
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    swatchPalette.surface.frame(width: 24)
+                    VStack(alignment: .leading, spacing: 7) {
+                        Capsule().fill(swatchPalette.accent).frame(width: 22, height: 5)
+                        Capsule().fill(swatchPalette.textPrimary).frame(height: 3)
+                        Capsule().fill(swatchPalette.textSecondary).frame(width: 34, height: 3)
+                    }.padding(.trailing, 14)
+                }
+                .frame(height: 64).background(swatchPalette.background)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(isSelected ? palette.accent : palette.borderMedium, lineWidth: isSelected ? 2 : 1))
+                HStack {
+                    Text(theme.label).foregroundStyle(palette.textPrimary)
                     Spacer()
+                    if isSelected { Image(systemName: "checkmark").foregroundStyle(palette.accent) }
                 }
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(swatchPalette.surface)
-                    .frame(height: 32)
-                    .overlay(
-                        HStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(swatchPalette.accent)
-                                .frame(width: 16, height: 8)
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(swatchPalette.textSecondary)
-                                .frame(width: 30, height: 4)
-                        }
-                        .padding(.horizontal, 6),
-                        alignment: .leading
-                    )
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(theme.label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(theme.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(palette.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isSelected ? palette.accent : palette.borderSubtle,
-                            lineWidth: isSelected ? 2 : 1)
-            )
-            .scaleEffect(isSelected ? 1.02 : 1)
-            .animation(DesignSystem.Animation.fast, value: isSelected)
-        }
-        .buttonStyle(.plain)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(theme.label)
+            .accessibilityAddTraits(isSelected ? .isSelected : []).help(theme.subtitle)
     }
 }

@@ -23,19 +23,41 @@ struct NoteDetailView: View {
     @AppStorage("reader.paragraph") private var paragraph = 12.0
     @AppStorage("reader.serif") private var serif = true
     @State private var typeSettings = false
+    @State private var selectedText = ""
+    @State private var showTools = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var copiedQuote = false
 
     var body: some View {
         VStack(spacing: 0) {
-            navigationBar
-            Divider()
+            ZStack {
+                navigationBar
+                    .opacity(!appVM.focusMode || showTools ? 1 : 0)
+                    .allowsHitTesting(!appVM.focusMode || showTools)
+                if appVM.focusMode {
+                    Button("退出专注") { appVM.focusMode = false }.keyboardShortcut("f", modifiers: [.command,.shift]).hidden()
+                }
+                if appVM.focusMode && !showTools {
+                    HStack {
+                        Label("专注阅读", systemImage: "book")
+                            .buttonStyle(.plain).foregroundStyle(palette.textSecondary)
+                        Spacer()
+                    }.padding(.horizontal, 20)
+                }
+            }
+            .contentShape(Rectangle()).onHover { showTools = $0 }
+            .animation(reduce ? nil : .easeOut(duration: 0.14), value: showTools)
+            if !appVM.focusMode { Divider() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
                     highlightSection
                     userNoteSection
-                    Divider()
-                    if !appVM.focusMode { metadataAndTagsSection }
+                    if !appVM.focusMode {
+                        DisclosureGroup("标签与摘录信息") {
+                            metadataAndTagsSection.padding(.top, 12)
+                        }.foregroundStyle(palette.textSecondary)
+                    }
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 28)
@@ -44,6 +66,14 @@ struct NoteDetailView: View {
                 .background { ReadingAnchor(id:note.id) }
             }
             .id(note.id)
+        }
+        .onChange(of: note.id) { selectedText = ""; copiedQuote = false }
+        .onExitCommand {
+            if !selectedText.isEmpty { selectedText = "" }
+            else if appVM.focusMode { appVM.focusMode = false }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !selectedText.isEmpty { selectionActions }
         }
         .tint(palette.accent)
         .sheet(isPresented: $isEditing) {
@@ -72,7 +102,7 @@ struct NoteDetailView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: statusMessage)
+        .animation(reduce ? nil : .easeInOut(duration: 0.2), value: statusMessage)
     }
 
     // MARK: - Sharing helpers (Feature 8)
@@ -103,8 +133,8 @@ struct NoteDetailView: View {
         let previous = index.flatMap { $0 > 0 ? notes[$0 - 1] : nil }
         let next = index.flatMap { $0 + 1 < notes.count ? notes[$0 + 1] : nil }
         return HStack(spacing: 10) {
-            Button(action: returnToBook) {
-                Label(appVM.selectedSidebarItem == .books ? "返回本书" : "返回", systemImage: "chevron.left")
+            Button(action: { if appVM.focusMode { appVM.focusMode = false } else { returnToBook() } }) {
+                Label(appVM.focusMode ? "退出专注" : (appVM.selectedSidebarItem == .books ? "返回本书" : "返回"), systemImage: "chevron.left")
             }
             .keyboardShortcut("[", modifiers: [.command])
             Divider().frame(height: 16)
@@ -161,12 +191,14 @@ struct NoteDetailView: View {
             HStack {
                 Label("原文摘录", systemImage: "quote.opening")
                     .font(.callout.weight(.medium))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.brandBrown)
+                    .draggable(note.id.uuidString)
                 Spacer()
-                Button("专注阅读",systemImage:appVM.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    appVM.focusMode.toggle()
-                }.keyboardShortcut("f",modifiers:[.command,.shift]).help(appVM.focusMode ? "退出专注" : "专注阅读").labelStyle(.iconOnly)
-                Button("对照阅读",systemImage:"macwindow.on.rectangle") { compare() }.labelStyle(.iconOnly).help("在独立窗口对照")
+                if !appVM.focusMode {
+                Button("专注阅读", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    appVM.focusMode = true
+                }.keyboardShortcut("f",modifiers:[.command,.shift]).help("专注阅读").labelStyle(.iconOnly)
+                }
                 Button("阅读排版",systemImage:"textformat.size") { typeSettings.toggle() }.labelStyle(.iconOnly).help("阅读排版")
                     .popover(isPresented:$typeSettings) {
                         Grid(alignment:.leading,verticalSpacing:12) {
@@ -193,10 +225,37 @@ struct NoteDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .help("复制原文")
-            }
-            SelectableExcerpt(note: note, size: size, spacing: spacing, paragraph: paragraph, serif: serif)
-                .draggable(note.id.uuidString)
+            }.buttonStyle(.plain).foregroundStyle(palette.textSecondary)
+            SelectableExcerpt(note: note, size: size, spacing: spacing, paragraph: paragraph, serif: serif) { selectedText = $0 }
         }
+    }
+
+    private var selectionActions: some View {
+        HStack(spacing: 8) {
+            Button("复制", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                if NSPasteboard.general.setString(selectedText, forType: .string) {
+                    appVM.notice = WorkspaceNotice("已复制所选文字")
+                }
+            }
+            Button(note.isFavorite ? "已收藏" : "收藏", systemImage: note.isFavorite ? "star.fill" : "star") {
+                appVM.toggleFavorite(note)
+            }.modifier(FavoriteFeedback(active: note.isFavorite)).help("收藏整条书摘")
+            Button("解释") { askSelection(.explain, "结合原文解释") }
+            Button("找关联") { askSelection(.links, "找出与这段文字相关的书摘，并标注出处") }
+            Button("问 AI", systemImage: "sparkles") { askSelection(.ask, "关于这段话") }
+                .foregroundStyle(palette.accent)
+            Button("收起", systemImage: "xmark") { selectedText = "" }.labelStyle(.iconOnly)
+        }
+        .buttonStyle(.plain).font(WorkspaceLayout.body)
+        .padding(12).background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.borderSubtle))
+        .padding(.bottom, 16)
+    }
+
+    private func askSelection(_ action: ReadingAction, _ instruction: String) {
+        appVM.assistant.start(action, notes: [note], title: "所选文字与原摘录",
+                              question: "\(instruction)：「\(selectedText)」")
     }
 
     private func compare() {
@@ -289,31 +348,22 @@ struct NoteDetailView: View {
             } label: {
                 Label(note.isFavorite ? "取消收藏" : "收藏", systemImage: note.isFavorite ? "star.fill" : "star")
                     .labelStyle(.iconOnly)
+                    .modifier(FavoriteFeedback(active: note.isFavorite))
                     .foregroundStyle(note.isFavorite ? palette.accent : palette.textSecondary)
                     .frame(width: 28, height: 28)
             }
             .help(note.isFavorite ? "取消收藏" : "收藏")
-            Button {
-                appVM.markReviewed(note)
-            } label: {
-                Label(note.isReviewed ? "已复习" : "标记复习", systemImage: note.isReviewed ? "checkmark.circle.fill" : "checkmark.circle")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(note.isReviewed ? palette.accent : palette.textSecondary)
-                    .frame(width: 28, height: 28)
-            }
-            .help(note.isReviewed ? "已复习" : "标记复习")
             Button(action: startEditing) {
                 Label("编辑", systemImage: "pencil")
-            }
-            Button {
-                appVM.assistant.start(notes: [note])
-            } label: {
-                Label("问 AI", systemImage: "sparkles")
-            }
-            .foregroundStyle(palette.accent)
-            .disabled(note.isInTrash)
-
+            }.labelStyle(.iconOnly).help("编辑书摘和想法")
             Menu {
+                Button("标记为已复习", systemImage: "checkmark.circle") {
+                    appVM.markReviewed(note)
+                }.disabled(note.isReviewed && !SpacedRepetitionService.currentState(of: note).isDue)
+                Button("对照阅读", systemImage: "macwindow.on.rectangle") { compare() }
+                Button("问 AI", systemImage: "sparkles") { appVM.assistant.start(notes: [note]) }
+                    .disabled(note.isInTrash)
+                Divider()
                 Menu("生成卡片") {
                     ForEach(ReadingCardTemplate.allCases) { template in
                         Button(template.label, systemImage: "photo") {
@@ -408,14 +458,11 @@ struct NoteDetailView: View {
     }
 
     private var orderedNotes: [ReadingNote] {
-        guard let book = note.book else {
-            return []
+        if appVM.readingOrder.contains(note.id) {
+            let map = appVM.activeNoteMap
+            return appVM.readingOrder.compactMap { map[$0] }
         }
-        return book.activeNotes.sorted {
-            let left = "\($0.chapter ?? "未分章")|\($0.location ?? "")|\($0.createdAt?.timeIntervalSince1970 ?? 0)"
-            let right = "\($1.chapter ?? "未分章")|\($1.location ?? "")|\($1.createdAt?.timeIntervalSince1970 ?? 0)"
-            return left.localizedStandardCompare(right) == .orderedAscending
-        }
+        return BookNotesView.groupedNotes(note.book?.activeNotes ?? []).flatMap(\.notes)
     }
 
     private func shortTitle(for note: ReadingNote) -> String {
@@ -498,6 +545,7 @@ struct NoteDetailView: View {
                     do {
                         try modelContext.save()
                         appVM.noteChanged()
+                        appVM.notice = WorkspaceNotice("笔记已保存")
                         NotificationCenter.default.post(name: .libraryContentChanged, object: nil)
                         isEditing = false
                     } catch {

@@ -161,9 +161,9 @@ private extension WeReadAPIService {
             let book = ImportedBook(
                 title: notebookBook.title,
                 author: notebookBook.author,
-                coverURL: notebookBook.coverURL
+                coverURL: notebookBook.coverURL, remoteID: notebookBook.bookId
             )
-            importedBooks[self.bookKey(title: book.title, author: book.author)] = book
+            importedBooks[notebookBook.bookId] = book
 
             do {
                 let notes = try await self.fetchNotes(for: notebookBook, notices: notices)
@@ -521,10 +521,6 @@ private extension WeReadAPIService {
             map[chapterUid] = title
         }
         return map
-    }
-
-    func bookKey(title: String, author: String?) -> String {
-        "\(title.normalizedForHash())|\((author ?? "").normalizedForHash())"
     }
 
     func dateFromUnix(_ value: Any?) -> Date? {

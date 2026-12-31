@@ -19,15 +19,22 @@ struct WritingDocument: Identifiable, Codable, Equatable {
         let genre: String
     }
 
-    var materials: String {
-        sources.enumerated().map { "[笔记 \($0.offset + 1)] 《\($0.element.label)》\n原文：\($0.element.text)\n想法：\($0.element.thought)" }
-            .joined(separator: "\n\n")
+    func materials(includeThoughts: Bool) -> String {
+        sources.enumerated().compactMap { index, row -> String? in
+            let privateOnly = !row.allowsExcerptOnly
+            guard includeThoughts || !privateOnly else { return nil }
+            var text = "[笔记 \(index + 1)] 《\(row.label)》\n" + (privateOnly ? "个人文字：" : "原文：") + row.text
+            if includeThoughts && !row.thought.isEmpty && row.thought != row.text {
+                text += "\n想法：" + row.thought
+            }
+            return text
+        }.joined(separator: "\n\n")
     }
     var markdown: String {
         var output = "# \(genre) · \(topic)\n\n\(body)"
         if !sources.isEmpty { output += "\n\n## 参考笔记\n" }
-        for (index, note) in sources.enumerated() {
-            output += "\n[笔记 \(index+1)] 《\(note.book)》 \(note.author) · \(note.chapter)\n> \(note.text)\n"
+        for note in sources {
+            output += "\n\(note.credit)\n> \(note.personal == true ? "个人文字：" : "")\(note.text)\n"
         }
         return output
     }
@@ -46,6 +53,14 @@ struct WritingDocument: Identifiable, Codable, Equatable {
             throw error
         }
         NotificationCenter.default.post(name: .libraryContentChanged, object: nil)
+    }
+
+    mutating func insert(_ card: WritingCard, from notes: [UUID: ReadingNote]) {
+        checkpoint()
+        body += (body.isEmpty ? "" : "\n\n") + card.coreIdea
+        guard let note = notes[card.noteID], let passage = BookPassage(note),
+              !sources.contains(where: { $0.id == passage.id }) else { return }
+        sources.append(passage)
     }
 
     mutating func checkpoint() {

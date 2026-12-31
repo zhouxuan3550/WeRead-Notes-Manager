@@ -31,6 +31,7 @@ struct SyncHistoryView: View {
                             metric("重复", record.duplicatesSkipped, palette.textSecondary)
                             metric("失败", record.failedCount, record.failedCount > 0 ? palette.error : palette.textSecondary)
                             metric("新书", record.booksCreated, palette.textSecondary)
+                            if record.changes != nil { BatchButton(id: record.id) }
                         }
                         if let message = record.message, !message.isEmpty {
                             Text(message)

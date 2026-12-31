@@ -12,6 +12,7 @@ final class ImportRecord {
     var notesCreated: Int
     var notesUpdated: Int = 0
     // 仅保存本批变更的笔记 UUID 与可编辑字段摘要，不保存原文。
+    var changes: Data?
     var contentDigests: Data?
     var duplicatesSkipped: Int
     var failedCount: Int

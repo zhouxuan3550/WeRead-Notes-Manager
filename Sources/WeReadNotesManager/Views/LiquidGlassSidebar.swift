@@ -5,44 +5,24 @@ struct LiquidGlassSidebar: View {
     @Environment(AppViewModel.self) private var appVM
     @Environment(\.themePalette) private var palette
 
-    @AppStorage("sidebarDiscoveryExpanded") private var discoveryExpanded = false
     @State private var hoverItem: SidebarItem?
 
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
+        GeometryReader { g in
+        let compact = g.size.height < 690
         VStack(alignment: .leading, spacing: 0) {
             topSection
                 .padding(.top, 12)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    sidebarGroup("阅读") {
-                        sidebarItem(.dashboard)
-                        sidebarItem(.allNotes)
-                        sidebarItem(.books)
-                        sidebarItem(.favorites)
-                        sidebarItem(.tags)
+                VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+                    ForEach(SidebarItem.primary) { item in
+                        if item == .todayReview { separator }
+                        sidebarItem(item)
                     }
-                    sidebarGroup("温故") {
-                        sidebarItem(.todayReview)
-                        sidebarItem(.timeline)
-                        sidebarItem(.readingReport)
-                    }
-                    sidebarGroup("创作") {
-                        sidebarItem(.writingAssistant)
-                        sidebarItem(.writingCards)
-                        sidebarItem(.knowledgeGraph)
-                    }
-                    DisclosureGroup(isExpanded: $discoveryExpanded) {
-                        sidebarItem(.askAI)
-                        sidebarItem(.randomNotes)
-                        sidebarItem(.unreviewed)
-                        sidebarItem(.topicClusters)
-                        sidebarItem(.syncHistory)
-                    } label: {
-                        Text("更多").font(.callout).foregroundStyle(palette.textSecondary)
-                    }
-                    .padding(.horizontal, 12)
                 }
+                .padding(.horizontal, 10)
                 .padding(.vertical, 16)
             }
             .scrollContentBackground(.hidden)
@@ -51,11 +31,13 @@ struct LiquidGlassSidebar: View {
                 .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .controlSize(compact ? .small : .regular)
         .background(sidebarBackground)
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(palette.borderMedium.opacity(0.65))
                 .frame(width: 0.5)
+        }
         }
     }
 
@@ -81,11 +63,11 @@ struct LiquidGlassSidebar: View {
                         .tracking(0)
                 }
                 Spacer(minLength: 0)
-                Button { appVM.assistant.toggle(appVM) } label: {
+                Button { if appVM.scoped != nil { appVM.scoped = nil } else { appVM.assistant.toggle(appVM) } } label: {
                     Image(systemName: "sparkles").font(.system(size: 16, weight: .medium))
                         .foregroundStyle(palette.accent)
                         .frame(width: 28, height: 30)
-                        .background(appVM.assistant.visible ? palette.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .background((appVM.assistant.visible || appVM.scoped != nil) ? palette.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -108,27 +90,19 @@ struct LiquidGlassSidebar: View {
             .ignoresSafeArea()
     }
 
-    private func sidebarGroup(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textTertiary)
-                .padding(.horizontal, 18)
-
-            VStack(spacing: 1) {
-                content()
-            }
-            .padding(.horizontal, 10)
-        }
+    private var separator: some View {
+        Divider().padding(.horizontal, 8).padding(.vertical, 6)
     }
 
     private func sidebarItem(_ item: SidebarItem) -> some View {
         EnhancedSidebarRow(
             item: item,
-            isSelected: appVM.selectedSidebarItem == item,
+            isSelected: appVM.selectedSidebarItem?.parent == item,
             isHovering: hoverItem == item,
             action: {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(reduce ? nil : .easeOut(duration: 0.16)) {
+                    appVM.study = nil
+                    appVM.scoped = nil
                     appVM.selectedSidebarItem = item
                     appVM.selectedBook = nil
                     appVM.selectedNote = nil
@@ -155,7 +129,7 @@ struct LiquidGlassSidebar: View {
 
 }
 
-private struct SidebarBrandLogo: View {
+struct SidebarBrandLogo: View {
     private static let image: NSImage? = {
         let resourceBundleURL = Bundle.main.resourceURL?
             .appendingPathComponent("WeReadNotesManager_WeReadNotesManager.bundle")
@@ -193,6 +167,8 @@ private struct SidebarBrandLogo: View {
 // MARK: - 侧栏行（从旧 EnhancedSidebar 迁移，保留复用）
 
 struct EnhancedSidebarRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.controlSize) private var size
     let item: SidebarItem
     let isSelected: Bool
     let isHovering: Bool
@@ -219,7 +195,7 @@ struct EnhancedSidebarRow: View {
             }
             .padding(.leading, 11)
             .padding(.trailing, 10)
-            .frame(height: 32)
+            .frame(height: size == .small ? 31 : 36)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(backgroundFill)
@@ -228,8 +204,8 @@ struct EnhancedSidebarRow: View {
         .buttonStyle(.plain)
         .contentShape(Rectangle())
         .onHover { onHover($0) }
-        .animation(.easeOut(duration: 0.15), value: isSelected)
-        .animation(.easeOut(duration: 0.15), value: isHovering)
+        .animation(reduce ? nil : .easeOut(duration: 0.15), value: isSelected)
+        .animation(reduce ? nil : .easeOut(duration: 0.15), value: isHovering)
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : [.isButton])
     }
